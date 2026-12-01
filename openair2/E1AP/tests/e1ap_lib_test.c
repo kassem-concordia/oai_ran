@@ -576,6 +576,15 @@ static void test_bearer_context_modification_request(void)
   *drb_to_mod_2.pdcp_status = dummy_pdcp_status;
   drb_to_mod_2.qosFlows[0] = dummy_qos_flows;
 
+  /* New DRB inside an existing PDU session (PDU Session Resource To Modify Item ->
+   * DRB To Setup List), e.g. a dedicated GBR flow added by NGAP PDU Session Modify */
+  DRB_nGRAN_to_setup_t drb_to_setup_in_mod = drb_to_setup_template(5);
+  drb_to_setup_in_mod.pdcp_config = dummy_pdcp_config;
+  drb_to_setup_in_mod.sdap_config = dummy_sdap_config;
+  drb_to_setup_in_mod.qosFlows[0] = dummy_qos_flows;
+  drb_to_setup_in_mod.qosFlows[0].qfi = 2;
+  drb_to_setup_in_mod.qosFlows[0].qos_params.qos_characteristics.non_dynamic.fiveqi = 3;
+
   pdu_session_to_mod_t pdusession_mod_item = {
       .sessionId = 1,
       .numDRB2Modify = 1,
@@ -586,6 +595,8 @@ static void test_bearer_context_modification_request(void)
 
   pdu_session_to_mod_t pdusession_mod_item_2 = {
       .sessionId = 2,
+      .numDRB2Setup = 1,
+      .DRBnGRanList[0] = drb_to_setup_in_mod,
       .numDRB2Modify = 1,
       .DRBnGRanModList[0] = drb_to_mod_2,
       .n_drb_to_remove = 1,
