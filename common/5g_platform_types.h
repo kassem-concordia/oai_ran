@@ -159,7 +159,7 @@ typedef struct alt_qos_param_set_s {
   qos_per_t per;
 } alt_qos_param_set_t;
 
-/* GBR QoS Flow Information - 3GPP TS 23.501 §5.7.1.2, TS 38.413 §9.3.1.19
+/* GBR QoS Flow Information - 3GPP TS 23.501 §5.7.1.2, TS 38.413 §9.3.1.10
  * Present only for GBR QoS flows (5QI < 5 for NonDynamic5QI, or Dynamic5QI with GBR).
  * For GBR QoS Flow only, the QoS profile SHALL include for DL and UL:
  * - Guaranteed Flow Bit Rate (GFBR)
@@ -169,7 +169,7 @@ typedef struct gbr_qos_flow_information_s {
   qos_bitrate_t dl;
   // Uplink bit rates (bit/s)
   qos_bitrate_t ul;
-  /* QoS Notification Control (TS 38.413 §9.3.1.19, TS 23.501 §5.7.2.4):
+  /* QoS Notification Control (TS 38.413 §9.3.1.10, TS 23.501 §5.7.2.4):
    * true = Notification Control "notification-requested", i.e. the 5GC wants to be notified
    * when the GFBR can no longer (or can again) be guaranteed for this flow */
   bool notification_control;

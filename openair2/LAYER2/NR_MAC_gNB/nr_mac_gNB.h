@@ -635,6 +635,12 @@ typedef struct nr_lc_config {
   nssai_t nssai;
   /// QoS config for DRB
   NR_QoS_config_t qos_config[NR_MAX_NUM_QFI];
+  /// DRB ID carried on this LC (0 for SRBs); needed to report per DRB to the CU (F1 Notify)
+  int drb_id;
+  /// QNC / AQoSP: true if the DRB-level QoS from the CU is GBR; then @ref gbr holds GFBR/MFBR,
+  /// Notification Control (TS 38.473 §9.3.1.56) and the Alternative QoS Parameters Set List (id 343)
+  bool is_gbr;
+  gbr_qos_flow_information_t gbr;
 } nr_lc_config_t;
 
 typedef struct nr_power_control {

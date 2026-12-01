@@ -294,6 +294,36 @@ static NR_QoS_config_t get_qos_config(const f1ap_qos_flow_param_t *qos)
   return qos_c;
 }
 
+/** @brief Log the GBR / QNC / AQoSP configuration the DU received for a DRB. */
+static void log_drb_gbr_qnc(rnti_t rnti, const nr_lc_config_t *c)
+{
+  const gbr_qos_flow_information_t *g = &c->gbr;
+  LOG_I(NR_MAC,
+        "[QNC] UE %04x DRB %d LCID %d: GFBR DL %lu UL %lu bit/s, MFBR DL %lu UL %lu bit/s, notification control %s, %u alternative QoS set(s)\n",
+        rnti,
+        c->drb_id,
+        c->lcid,
+        (unsigned long)g->dl.guaranteedFlowBitRate,
+        (unsigned long)g->ul.guaranteedFlowBitRate,
+        (unsigned long)g->dl.maximumFlowBitRate,
+        (unsigned long)g->ul.maximumFlowBitRate,
+        g->notification_control ? "active" : "not active",
+        g->n_alt);
+  for (int a = 0; a < g->n_alt; a++) {
+    const alt_qos_param_set_t *alt = &g->alt[a];
+    char dl[24] = "-", ul[24] = "-", pdb[24] = "-", per[16] = "-";
+    if (alt->has_gfbr_dl)
+      snprintf(dl, sizeof(dl), "%lu", (unsigned long)alt->gfbr_dl);
+    if (alt->has_gfbr_ul)
+      snprintf(ul, sizeof(ul), "%lu", (unsigned long)alt->gfbr_ul);
+    if (alt->has_pdb)
+      snprintf(pdb, sizeof(pdb), "%u.%u ms", alt->pdb / 2, (alt->pdb % 2) * 5);
+    if (alt->has_per)
+      snprintf(per, sizeof(per), "%uE-%u", alt->per.scalar, alt->per.exponent);
+    LOG_I(NR_MAC, "[QNC]   alt index %u: GFBR DL %s UL %s bit/s, PDB %s, PER %s\n", alt->index, dl, ul, pdb, per);
+  }
+}
+
 int handle_ue_context_drbs_setup(NR_UE_info_t *UE,
                                  int drbs_len,
                                  const f1ap_drb_to_setup_t *req_drbs,
@@ -330,6 +360,15 @@ int handle_ue_context_drbs_setup(NR_UE_info_t *UE,
       prio = min(prio, c.qos_config[q].priority);
     }
     c.priority = prio;
+    c.drb_id = drb->id;
+    /* QNC / AQoSP: keep the DRB-level GBR QoS (GFBR/MFBR, Notification Control, alternative sets).
+     * F1AP carries Notification Control per DRB, so it is taken from drb_qos, not from the flows. */
+    const gbr_qos_flow_information_t *gbr = drb->nr.drb_qos.gbr_qos_flow_information;
+    if (gbr != NULL) {
+      c.is_gbr = true;
+      c.gbr = *gbr;
+      log_drb_gbr_qnc(UE->rnti, &c);
+    }
     nr_mac_add_lcid(&UE->UE_sched_ctrl, &c);
 
     resp_drb->id = drb->id;

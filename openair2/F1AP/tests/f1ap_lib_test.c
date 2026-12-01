@@ -785,6 +785,21 @@ static void test_f1ap_ue_context_setup_request()
   drb1->nr.drb_qos.gbr_qos_flow_information->dl.maximumFlowBitRate = 200000; // 200 Mbps
   drb1->nr.drb_qos.gbr_qos_flow_information->ul.guaranteedFlowBitRate = 50000; // 50 Mbps
   drb1->nr.drb_qos.gbr_qos_flow_information->ul.maximumFlowBitRate = 100000; // 100 Mbps
+  // QNC / AQoSP: Notification Control (per DRB) + Alternative QoS Parameters Set List (id 343)
+  drb1->nr.drb_qos.gbr_qos_flow_information->notification_control = true;
+  drb1->nr.drb_qos.gbr_qos_flow_information->n_alt = 2;
+  drb1->nr.drb_qos.gbr_qos_flow_information->alt[0] = (alt_qos_param_set_t){
+      .index = 1,
+      .has_gfbr_dl = true,
+      .gfbr_dl = 5000000,
+      .has_gfbr_ul = true,
+      .gfbr_ul = 2500000,
+      .has_pdb = true,
+      .pdb = 200, // 100 ms
+      .has_per = true,
+      .per = {.scalar = 1, .exponent = 3},
+  };
+  drb1->nr.drb_qos.gbr_qos_flow_information->alt[1] = (alt_qos_param_set_t){.index = 2, .has_gfbr_dl = true, .gfbr_dl = 625000};
   drb1->nr.nssai = (nssai_t) {.sst = 1, .sd = 123};
   // Test case: Support multiple QoS flows
   drb1->nr.flows_len = 2; // Test with 2 QoS flows
@@ -796,6 +811,9 @@ static void test_f1ap_ue_context_setup_request()
       (gbr_qos_flow_information_t){
           .dl = {.guaranteedFlowBitRate = 100000, .maximumFlowBitRate = 200000},
           .ul = {.guaranteedFlowBitRate = 50000, .maximumFlowBitRate = 100000},
+          // alternative list also carried per mapped flow (same GBR-QoSFlowInformation type)
+          .n_alt = 1,
+          .alt = {{.index = 3, .has_pdb = true, .pdb = 600, .has_per = true, .per = {.scalar = 1, .exponent = 1}}},
       };
   drb1->up_ul_tnl_len = 1;
   inet_pton(AF_INET, "192.168.40.23", &drb1->up_ul_tnl[0].tl_address);

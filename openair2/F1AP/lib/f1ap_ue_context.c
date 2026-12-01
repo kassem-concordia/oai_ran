@@ -4,6 +4,8 @@
 
 #include "f1ap_ue_context.h"
 
+#include <inttypes.h>
+
 #include "f1ap_lib_common.h"
 #include "f1ap_lib_includes.h"
 #include "f1ap_messages_types.h"
@@ -13,6 +15,12 @@
 #include "common/utils/oai_asn1.h"
 #include "common/utils/utils.h"
 #include "common/utils/ds/byte_array.h"
+
+/* QNC / AQoSP: Notification Control (DRB-Information) and Alternative QoS Parameters Set List (id 343) */
+#include "F1AP_NotificationControl.h"
+#include "F1AP_AlternativeQoSParaSetList.h"
+#include "F1AP_AlternativeQoSParaSetItem.h"
+#include "F1AP_PacketErrorRate.h"
 
 static F1AP_CUtoDURRCInformation_t encode_cu_to_du_rrc_info(const f1ap_cu_to_du_rrc_info_t *cu2du)
 {
@@ -379,6 +387,124 @@ static void free_srb_setup(f1ap_srb_setup_t *srbs)
   UNUSED(srbs);
 }
 
+/* QNC / AQoSP (TS 38.473 §9.3.1.46 GBR QoS Flow Information, §9.3.1.125 Alternative QoS Parameters
+ * Set List): the list is extension id 343 of GBR-QoSFlowInformation, same items/units as NGAP.
+ * asn1c gives every ProtocolExtensionContainer instance a release-specific name
+ * (ProtocolExtensionContainer_<n>P<m>); all share this layout (SEQUENCE OF list + parsing context),
+ * so build/read the container through it instead of hard-coding the generated name. */
+#define F1AP_EXT_CONTAINER_OF(T) \
+  struct {                       \
+    A_SEQUENCE_OF(T) list;       \
+    asn_struct_ctx_t _asn_ctx;   \
+  }
+
+static void encode_alt_qos_para_set_list(F1AP_GBR_QoSFlowInformation_t *gbr_ie, const gbr_qos_flow_information_t *gbr)
+{
+  if (gbr->n_alt == 0)
+    return;
+  DevAssert(gbr->n_alt <= MAX_ALT_QOS_PARA_SETS);
+  F1AP_EXT_CONTAINER_OF(F1AP_GBR_QosFlowInformation_ExtIEs_t) *ext = calloc_or_fail(1, sizeof(*ext));
+  gbr_ie->iE_Extensions = (struct F1AP_ProtocolExtensionContainer *)ext;
+  asn1cSequenceAdd(ext->list, F1AP_GBR_QosFlowInformation_ExtIEs_t, ie);
+  ie->id = F1AP_ProtocolIE_ID_id_AlternativeQoSParaSetList;
+  ie->criticality = F1AP_Criticality_ignore;
+  ie->extensionValue.present = F1AP_GBR_QosFlowInformation_ExtIEs__extensionValue_PR_AlternativeQoSParaSetList;
+  F1AP_AlternativeQoSParaSetList_t *list = &ie->extensionValue.choice.AlternativeQoSParaSetList;
+  for (int a = 0; a < gbr->n_alt; a++) {
+    const alt_qos_param_set_t *alt = &gbr->alt[a];
+    DevAssert(alt->index >= 1 && alt->index <= MAX_ALT_QOS_PARA_SETS);
+    asn1cSequenceAdd(list->list, F1AP_AlternativeQoSParaSetItem_t, item);
+    item->alternativeQoSParaSetIndex = alt->index;
+    if (alt->has_gfbr_dl) {
+      asn1cCalloc(item->guaranteedFlowBitRateDL, br);
+      asn_ulong2INTEGER(br, alt->gfbr_dl);
+    }
+    if (alt->has_gfbr_ul) {
+      asn1cCalloc(item->guaranteedFlowBitRateUL, br);
+      asn_ulong2INTEGER(br, alt->gfbr_ul);
+    }
+    if (alt->has_pdb)
+      asn1cCallocOne(item->packetDelayBudget, alt->pdb);
+    if (alt->has_per) {
+      asn1cCalloc(item->packetErrorRate, per);
+      per->pER_Scalar = alt->per.scalar;
+      per->pER_Exponent = alt->per.exponent;
+    }
+  }
+}
+
+static bool decode_alt_qos_para_set_list(const F1AP_GBR_QoSFlowInformation_t *gbr_ie, gbr_qos_flow_information_t *gbr)
+{
+  gbr->n_alt = 0;
+  if (gbr_ie->iE_Extensions == NULL)
+    return true;
+  const asn_anonymous_sequence_ *exts = _A_CSEQUENCE_FROM_VOID(gbr_ie->iE_Extensions);
+  for (int e = 0; e < exts->count; e++) {
+    const F1AP_GBR_QosFlowInformation_ExtIEs_t *ie = exts->array[e];
+    if (ie->id != F1AP_ProtocolIE_ID_id_AlternativeQoSParaSetList
+        || ie->extensionValue.present != F1AP_GBR_QosFlowInformation_ExtIEs__extensionValue_PR_AlternativeQoSParaSetList)
+      continue;
+    const F1AP_AlternativeQoSParaSetList_t *list = &ie->extensionValue.choice.AlternativeQoSParaSetList;
+    if (list->list.count > MAX_ALT_QOS_PARA_SETS) {
+      PRINT_ERROR("Alternative QoS Parameters Set List: %d items, max %d\n", list->list.count, MAX_ALT_QOS_PARA_SETS);
+      return false;
+    }
+    for (int a = 0; a < list->list.count; a++) {
+      const F1AP_AlternativeQoSParaSetItem_t *item = list->list.array[a];
+      if (item->alternativeQoSParaSetIndex < 1 || item->alternativeQoSParaSetIndex > MAX_ALT_QOS_PARA_SETS) {
+        PRINT_ERROR("Alternative QoS Parameters Set Index %ld out of range 1..%d\n",
+                    item->alternativeQoSParaSetIndex,
+                    MAX_ALT_QOS_PARA_SETS);
+        return false;
+      }
+      alt_qos_param_set_t *alt = &gbr->alt[gbr->n_alt++];
+      *alt = (alt_qos_param_set_t){.index = item->alternativeQoSParaSetIndex};
+      if (item->guaranteedFlowBitRateDL) {
+        alt->has_gfbr_dl = true;
+        asn_INTEGER2ulong(item->guaranteedFlowBitRateDL, &alt->gfbr_dl);
+      }
+      if (item->guaranteedFlowBitRateUL) {
+        alt->has_gfbr_ul = true;
+        asn_INTEGER2ulong(item->guaranteedFlowBitRateUL, &alt->gfbr_ul);
+      }
+      if (item->packetDelayBudget) {
+        alt->has_pdb = true;
+        alt->pdb = *item->packetDelayBudget;
+      }
+      if (item->packetErrorRate) {
+        alt->has_per = true;
+        alt->per.scalar = item->packetErrorRate->pER_Scalar;
+        alt->per.exponent = item->packetErrorRate->pER_Exponent;
+      }
+    }
+  }
+  return true;
+}
+
+static bool eq_alt_qos_para_set_list(const gbr_qos_flow_information_t *a, const gbr_qos_flow_information_t *b)
+{
+  _EQ_CHECK_INT(a->n_alt, b->n_alt);
+  for (int i = 0; i < a->n_alt; i++) {
+    const alt_qos_param_set_t *x = &a->alt[i], *y = &b->alt[i];
+    _EQ_CHECK_INT(x->index, y->index);
+    _EQ_CHECK_INT(x->has_gfbr_dl, y->has_gfbr_dl);
+    _EQ_CHECK_INT(x->has_gfbr_ul, y->has_gfbr_ul);
+    _EQ_CHECK_INT(x->has_pdb, y->has_pdb);
+    _EQ_CHECK_INT(x->has_per, y->has_per);
+    if (x->has_gfbr_dl)
+      _EQ_CHECK_UINT64(x->gfbr_dl, y->gfbr_dl);
+    if (x->has_gfbr_ul)
+      _EQ_CHECK_UINT64(x->gfbr_ul, y->gfbr_ul);
+    if (x->has_pdb)
+      _EQ_CHECK_INT(x->pdb, y->pdb);
+    if (x->has_per) {
+      _EQ_CHECK_INT(x->per.scalar, y->per.scalar);
+      _EQ_CHECK_INT(x->per.exponent, y->per.exponent);
+    }
+  }
+  return true;
+}
+
 static F1AP_QoSFlowLevelQoSParameters_t encode_qos_flow_param(const f1ap_qos_flow_param_t *p)
 {
   F1AP_QoSFlowLevelQoSParameters_t f1ap = {0};
@@ -424,6 +550,8 @@ static F1AP_QoSFlowLevelQoSParameters_t encode_qos_flow_param(const f1ap_qos_flo
     asn_ulong2INTEGER(&gbr_ie->maxFlowBitRateUplink, gbr->ul.maximumFlowBitRate);
     asn_ulong2INTEGER(&gbr_ie->guaranteedFlowBitRateDownlink, gbr->dl.guaranteedFlowBitRate);
     asn_ulong2INTEGER(&gbr_ie->guaranteedFlowBitRateUplink, gbr->ul.guaranteedFlowBitRate);
+    // Alternative QoS Parameters Set List (extension id 343, optional)
+    encode_alt_qos_para_set_list(gbr_ie, gbr);
   }
 
   return f1ap;
@@ -473,6 +601,8 @@ static bool decode_qos_flow_param(const F1AP_QoSFlowLevelQoSParameters_t *f1ap, 
     asn_INTEGER2ulong(&gbr_ie->maxFlowBitRateUplink, &out->gbr_qos_flow_information->ul.maximumFlowBitRate);
     asn_INTEGER2ulong(&gbr_ie->guaranteedFlowBitRateDownlink, &out->gbr_qos_flow_information->dl.guaranteedFlowBitRate);
     asn_INTEGER2ulong(&gbr_ie->guaranteedFlowBitRateUplink, &out->gbr_qos_flow_information->ul.guaranteedFlowBitRate);
+    // Alternative QoS Parameters Set List (extension id 343, optional)
+    _F1_CHECK_EXP(decode_alt_qos_para_set_list(gbr_ie, out->gbr_qos_flow_information));
   }
 
   return true;
@@ -534,6 +664,8 @@ static bool eq_qos_flow_param(const f1ap_qos_flow_param_t *a, const f1ap_qos_flo
     _EQ_CHECK_LONG(agbr->dl.maximumFlowBitRate, bgbr->dl.maximumFlowBitRate);
     _EQ_CHECK_LONG(agbr->ul.guaranteedFlowBitRate, bgbr->ul.guaranteedFlowBitRate);
     _EQ_CHECK_LONG(agbr->ul.maximumFlowBitRate, bgbr->ul.maximumFlowBitRate);
+    _F1_CHECK_EXP(eq_alt_qos_para_set_list(agbr, bgbr));
+    // notification_control is not compared here: F1AP carries it per DRB, see eq_drb_info_nr()
   }
   return true;
 }
@@ -557,6 +689,11 @@ static F1AP_DRB_Information_t encode_drb_info_nr(const f1ap_drb_info_nr_t *drb)
 
   f1ap.dRB_QoS = encode_qos_flow_param(&drb->drb_qos);
   f1ap.sNSSAI = encode_nssai(&drb->nssai);
+  /* Notification Control (optional, TS 38.473 §9.3.1.56): F1AP carries it per DRB, so it is
+   * taken from the DRB-level GBR QoS Flow Information. Omitted (= not requested) otherwise. */
+  const gbr_qos_flow_information_t *gbr = drb->drb_qos.gbr_qos_flow_information;
+  if (gbr != NULL && gbr->notification_control)
+    asn1cCallocOne(f1ap.notificationControl, F1AP_NotificationControl_active);
 
   for (int i = 0; i < drb->flows_len; ++i) {
     asn1cSequenceAdd(f1ap.flows_Mapped_To_DRB_List.list, F1AP_Flows_Mapped_To_DRB_Item_t, it);
@@ -570,6 +707,14 @@ static F1AP_DRB_Information_t encode_drb_info_nr(const f1ap_drb_info_nr_t *drb)
 static bool decode_drb_info_nr(const F1AP_DRB_Information_t *f1ap, f1ap_drb_info_nr_t *out)
 {
   _F1_CHECK_EXP(decode_qos_flow_param(&f1ap->dRB_QoS, &out->drb_qos));
+  // Notification Control (optional): stored with the DRB-level GBR QoS Flow Information
+  if (f1ap->notificationControl != NULL) {
+    const bool active = *f1ap->notificationControl == F1AP_NotificationControl_active;
+    if (out->drb_qos.gbr_qos_flow_information != NULL)
+      out->drb_qos.gbr_qos_flow_information->notification_control = active;
+    else if (active)
+      PRINT_ERROR("Notification Control active for a DRB without GBR QoS Flow Information: ignored\n");
+  }
   out->nssai = decode_nssai(&f1ap->sNSSAI);
   out->flows_len = f1ap->flows_Mapped_To_DRB_List.list.count;
   out->flows = calloc_or_fail(out->flows_len, sizeof(*out->flows));
@@ -600,6 +745,10 @@ static f1ap_drb_info_nr_t cp_drb_info_nr(const f1ap_drb_info_nr_t *orig)
 static bool eq_drb_info_nr(const f1ap_drb_info_nr_t *a, const f1ap_drb_info_nr_t *b)
 {
   _F1_CHECK_EXP(eq_qos_flow_param(&a->drb_qos, &b->drb_qos));
+  const gbr_qos_flow_information_t *agbr = a->drb_qos.gbr_qos_flow_information;
+  const gbr_qos_flow_information_t *bgbr = b->drb_qos.gbr_qos_flow_information;
+  if (agbr != NULL && bgbr != NULL)
+    _EQ_CHECK_INT(agbr->notification_control, bgbr->notification_control);
   _EQ_CHECK_INT(a->nssai.sst, b->nssai.sst);
   _EQ_CHECK_INT(a->nssai.sd, b->nssai.sd);
   _EQ_CHECK_INT(a->flows_len, b->flows_len);
