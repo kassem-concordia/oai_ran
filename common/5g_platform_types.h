@@ -6,6 +6,7 @@
 #define FIVEG_PLATFORM_TYPES_H__
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct plmn_id_s {
   uint16_t mcc;
@@ -132,13 +133,31 @@ typedef struct {
   qos_per_t per;
 } dynamic_5qi_t;
 
-/* Bit Rate (kbps) - 3GPP TS 38.413 */
+/* Bit Rate - 3GPP TS 38.413 §9.3.1.4: BitRate is in bit/s (copied unchanged from NGAP and into F1AP) */
 typedef struct qos_bitrate_s {
-  // Guaranteed Flow Bit Rate (GFBR) (kbps)
+  // Guaranteed Flow Bit Rate (GFBR) (bit/s)
   uint64_t guaranteedFlowBitRate;
-  // Maximum Flow Bit Rate (MFBR) (kbps)
+  // Maximum Flow Bit Rate (MFBR) (bit/s)
   uint64_t maximumFlowBitRate;
 } qos_bitrate_t;
+
+/* Alternative QoS Parameters Set - TS 38.413 §9.3.1.151 (NGAP), TS 38.473 (F1AP), TS 23.501 §5.7.2.4
+ * One entry of the Alternative QoS Parameters Set List the 5GC sends with a GBR flow that has
+ * Notification Control. Every field except the index is optional in the message. */
+#define MAX_ALT_QOS_PARA_SETS 8 /* maxnoofQosParaSets */
+typedef struct alt_qos_param_set_s {
+  // Alternative QoS Parameters Set Index (1..8), as numbered by the 5GC; reported back in Notify
+  uint8_t index;
+  // which optional fields were present in the message
+  bool has_gfbr_dl, has_gfbr_ul, has_pdb, has_per;
+  // Guaranteed Flow Bit Rate DL / UL (bit/s)
+  uint64_t gfbr_dl;
+  uint64_t gfbr_ul;
+  // Packet Delay Budget (TS 38.413 §9.3.1.80): 0..1023 in units of 0.5 ms
+  uint16_t pdb;
+  // Packet Error Rate: scalar x 10^-exponent
+  qos_per_t per;
+} alt_qos_param_set_t;
 
 /* GBR QoS Flow Information - 3GPP TS 23.501 §5.7.1.2, TS 38.413 §9.3.1.19
  * Present only for GBR QoS flows (5QI < 5 for NonDynamic5QI, or Dynamic5QI with GBR).
@@ -146,10 +165,17 @@ typedef struct qos_bitrate_s {
  * - Guaranteed Flow Bit Rate (GFBR)
  * - Maximum Flow Bit Rate (MFBR) */
 typedef struct gbr_qos_flow_information_s {
-  // Downlink bit rates (kbps)
+  // Downlink bit rates (bit/s)
   qos_bitrate_t dl;
-  // Uplink bit rates (kbps)
+  // Uplink bit rates (bit/s)
   qos_bitrate_t ul;
+  /* QoS Notification Control (TS 38.413 §9.3.1.19, TS 23.501 §5.7.2.4):
+   * true = Notification Control "notification-requested", i.e. the 5GC wants to be notified
+   * when the GFBR can no longer (or can again) be guaranteed for this flow */
+  bool notification_control;
+  // Alternative QoS Parameters Set List (NGAP extension id 220), in the order received
+  uint8_t n_alt;
+  alt_qos_param_set_t alt[MAX_ALT_QOS_PARA_SETS];
 } gbr_qos_flow_information_t;
 
 typedef struct pdusession_level_qos_parameter_s {

@@ -16,6 +16,11 @@
 #include "NGAP_AssociatedQosFlowItem.h"
 #include "NGAP_BroadcastPLMNItem.h"
 #include "NGAP_GBR-QosInformation.h"
+/* QNC / AQoSP: GBR-QosInformation extension (id 220) and its Alternative QoS Parameters Set List */
+#include "NGAP_ProtocolExtensionField.h"
+#include "NGAP_AlternativeQoSParaSetList.h"
+#include "NGAP_AlternativeQoSParaSetItem.h"
+#include "NGAP_NotificationControl.h"
 #include "NGAP_GlobalGNB-ID.h"
 #include "NGAP_GTPTunnel.h"
 #include "NGAP_InitiatingMessage.h"

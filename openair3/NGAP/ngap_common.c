@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <arpa/inet.h>
 #include "aper_encoder.h"
 #include "assertions.h"
@@ -189,6 +190,84 @@ void encode_ngap_nr_cgi(NGAP_NR_CGI_t *out, const plmn_id_t *plmn, const uint32_
   NR_CELL_ID_TO_BIT_STRING(cell_id, &out->nRCellIdentity);
 }
 
+/** @brief Decode the Alternative QoS Parameters Set List (TS 38.413 §9.3.1.151), carried as
+ * GBR-QosInformation extension id 220, into @p out (n_alt / alt[]). */
+static void decode_alt_qos_para_set_list(gbr_qos_flow_information_t *out, const NGAP_GBR_QosInformation_t *gBR)
+{
+  out->n_alt = 0;
+  if (gBR->iE_Extensions == NULL)
+    return;
+  /* asn1c declares iE_Extensions as an opaque struct and gives the real container a
+   * release-specific name (ProtocolExtensionContainer_<n>P<m>). Its first member is the
+   * SEQUENCE OF list, so read it through asn1c's generic view: no dependency on the NGAP release. */
+  const asn_anonymous_sequence_ *exts = _A_CSEQUENCE_FROM_VOID(gBR->iE_Extensions);
+  for (int e = 0; e < exts->count; e++) {
+    const NGAP_GBR_QosInformation_ExtIEs_t *ext = exts->array[e];
+    if (ext->id != NGAP_ProtocolIE_ID_id_AlternativeQoSParaSetList
+        || ext->extensionValue.present != NGAP_GBR_QosInformation_ExtIEs__extensionValue_PR_AlternativeQoSParaSetList)
+      continue; // other extensions (e.g. Rel-19 MonitoringRequestonAvailableBitrate) are not used
+    const NGAP_AlternativeQoSParaSetList_t *list = &ext->extensionValue.choice.AlternativeQoSParaSetList;
+    for (int a = 0; a < list->list.count; a++) {
+      if (out->n_alt >= MAX_ALT_QOS_PARA_SETS) {
+        NGAP_WARN("[QNC] more than %d alternative QoS parameter sets, ignoring the rest\n", MAX_ALT_QOS_PARA_SETS);
+        return;
+      }
+      const NGAP_AlternativeQoSParaSetItem_t *item = list->list.array[a];
+      alt_qos_param_set_t *alt = &out->alt[out->n_alt++];
+      *alt = (alt_qos_param_set_t){.index = item->alternativeQoSParaSetIndex};
+      if (item->guaranteedFlowBitRateDL) {
+        alt->has_gfbr_dl = true;
+        asn_INTEGER2ulong(item->guaranteedFlowBitRateDL, &alt->gfbr_dl);
+      }
+      if (item->guaranteedFlowBitRateUL) {
+        alt->has_gfbr_ul = true;
+        asn_INTEGER2ulong(item->guaranteedFlowBitRateUL, &alt->gfbr_ul);
+      }
+      if (item->packetDelayBudget) {
+        alt->has_pdb = true;
+        alt->pdb = *item->packetDelayBudget;
+      }
+      if (item->packetErrorRate) {
+        alt->has_per = true;
+        alt->per.scalar = item->packetErrorRate->pERScalar;
+        alt->per.exponent = item->packetErrorRate->pERExponent;
+      }
+      // Rel-18/19 extensions of the item (MDBV, PDU-Set parameters) are not used
+    }
+  }
+}
+
+/** @brief Log the QNC / AQoSP part of a GBR flow (only when the 5GC requested it). */
+static void log_gbr_qnc(uint8_t qfi, const gbr_qos_flow_information_t *g)
+{
+  if (!g->notification_control && g->n_alt == 0)
+    return;
+  NGAP_INFO("[QNC] QFI %u: GFBR DL %lu UL %lu bit/s, MFBR DL %lu UL %lu bit/s, notification control %s, %u alternative QoS set(s)\n",
+            qfi,
+            (unsigned long)g->dl.guaranteedFlowBitRate,
+            (unsigned long)g->ul.guaranteedFlowBitRate,
+            (unsigned long)g->dl.maximumFlowBitRate,
+            (unsigned long)g->ul.maximumFlowBitRate,
+            g->notification_control ? "requested" : "not requested",
+            g->n_alt);
+  for (int a = 0; a < g->n_alt; a++) {
+    const alt_qos_param_set_t *alt = &g->alt[a];
+    char dl[24] = "-", ul[24] = "-", pdb[24] = "-", per[16] = "-";
+    if (alt->has_gfbr_dl)
+      snprintf(dl, sizeof(dl), "%lu", (unsigned long)alt->gfbr_dl);
+    if (alt->has_gfbr_ul)
+      snprintf(ul, sizeof(ul), "%lu", (unsigned long)alt->gfbr_ul);
+    if (alt->has_pdb)
+      snprintf(pdb, sizeof(pdb), "%u.%u ms", alt->pdb / 2, (alt->pdb % 2) * 5);
+    if (alt->has_per)
+      snprintf(per, sizeof(per), "%uE-%u", alt->per.scalar, alt->per.exponent);
+    NGAP_INFO("[QNC]   alt index %u: GFBR DL %s UL %s bit/s, PDB %s, PER %s\n", alt->index, dl, ul, pdb, per);
+  }
+  if (!g->notification_control && g->n_alt > 0)
+    NGAP_WARN("[QNC] QFI %u: alternative QoS sets received without notification control (only used with it, TS 23.501 §5.7.2.4)\n",
+              qfi);
+}
+
 pdusession_level_qos_parameter_t fill_qos(uint8_t qfi, const NGAP_QosFlowLevelQosParameters_t *params)
 {
   pdusession_level_qos_parameter_t out = {0};
@@ -254,6 +333,13 @@ pdusession_level_qos_parameter_t fill_qos(uint8_t qfi, const NGAP_QosFlowLevelQo
     asn_INTEGER2ulong(&gBR->maximumFlowBitRateDL, &gbr_info->dl.maximumFlowBitRate);
     asn_INTEGER2ulong(&gBR->guaranteedFlowBitRateUL, &gbr_info->ul.guaranteedFlowBitRate);
     asn_INTEGER2ulong(&gBR->maximumFlowBitRateUL, &gbr_info->ul.maximumFlowBitRate);
+
+    // QoS Notification Control (optional, root IE; only value: notification-requested)
+    gbr_info->notification_control =
+        gBR->notificationControl != NULL && *gBR->notificationControl == NGAP_NotificationControl_notification_requested;
+    // Alternative QoS Parameters Set List (optional, extension id 220)
+    decode_alt_qos_para_set_list(gbr_info, gBR);
+    log_gbr_qnc(qfi, gbr_info);
   }
 
   return out;
