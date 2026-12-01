@@ -797,6 +797,7 @@ typedef struct nr_mac_rrc_ul_if_s {
   ue_context_modification_required_func_t ue_context_modification_required;
   ue_context_release_request_func_t ue_context_release_request;
   ue_context_release_complete_func_t ue_context_release_complete;
+  notify_func_t notify; // QNC: F1 Notify
   initial_ul_rrc_message_transfer_func_t initial_ul_rrc_message_transfer;
   trp_information_response_func_t trp_information_response;
   trp_information_failure_func_t trp_information_failure;

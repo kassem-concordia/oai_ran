@@ -58,6 +58,25 @@ int DU_send_UE_CONTEXT_SETUP_FAILURE(sctp_assoc_t assoc_id)
   AssertFatal(1==0,"Not implemented yet\n");
 }
 
+/** @brief QNC: send F1 NOTIFY (TS 38.473 §8.3.7) for GBR DRBs whose QoS is (not) fulfilled */
+int DU_send_NOTIFY(sctp_assoc_t assoc_id, const f1ap_notify_t *notify)
+{
+  F1AP_F1AP_PDU_t *pdu = encode_f1ap_notify(notify);
+
+  uint8_t *buffer = NULL;
+  uint32_t len = 0;
+  if (f1ap_encode_pdu(pdu, &buffer, &len) < 0) {
+    LOG_E(F1AP, "Failed to encode F1 Notify\n");
+    ASN_STRUCT_FREE(asn_DEF_F1AP_F1AP_PDU, pdu);
+    return -1;
+  }
+
+  f1ap_itti_send_sctp_data_req(assoc_id, buffer, len);
+  ASN_STRUCT_FREE(asn_DEF_F1AP_F1AP_PDU, pdu);
+  LOG_I(F1AP, "[QNC] sent F1 Notify for DU UE %04x (%d DRB(s))\n", notify->gNB_DU_ue_id, notify->drbs_len);
+  return 0;
+}
+
 int DU_send_UE_CONTEXT_RELEASE_REQUEST(sctp_assoc_t assoc_id, f1ap_ue_context_rel_req_t *req)
 {
   F1AP_F1AP_PDU_t *pdu = encode_ue_context_rel_req(req);

@@ -1021,11 +1021,28 @@ typedef struct ngap_pdusession_notify_item_s {
   ngap_cause_t cause;
 } ngap_pdusession_notify_item_t;
 
+/** QNC: Notification Cause (TS 38.413 §9.3.4.5, PDU Session Resource Notify Transfer) */
+typedef enum { NGAP_NOTIFICATION_CAUSE_FULFILLED, NGAP_NOTIFICATION_CAUSE_NOT_FULFILLED } ngap_notification_cause_t;
+
+/** QNC: one GBR QoS flow in the QoS Flow Notify List of the PDU Session Resource Notify Transfer
+ * (TS 38.413 §9.3.4.5) of PDU session @ref pdu_session_id */
+typedef struct ngap_qos_flow_notify_item_s {
+  uint8_t pdu_session_id;
+  uint8_t qfi;
+  ngap_notification_cause_t cause;
+  /// Alternative QoS Parameters Set Notify Index (O, extension id 221, 0..8, §9.3.1.153); -1 = absent.
+  /// Only with "not fulfilled" (§8.2.4)
+  int8_t alt_index;
+} ngap_qos_flow_notify_item_t;
+
 /** NGAP PDU Session Resource Notify (8.2.4 of 3GPP TS 38.413) */
 typedef struct ngap_pdusession_resource_notify_s {
   uint32_t gNB_ue_ngap_id;
   int nb_pdu_sessions_released;
   ngap_pdusession_notify_item_t pdu_sessions[NR_MAX_NB_PDU_SESSIONS];
+  /// QNC: GBR QoS flows not fulfilled any longer / fulfilled again (PDU Session Resource Notify List)
+  int nb_qos_flows_notify;
+  ngap_qos_flow_notify_item_t qos_flows_notify[MAX_QOS_FLOWS];
 } ngap_pdusession_resource_notify_t;
 
 /** NG PAGING PROCEDURES (9.2.4. of 3GPP TS 38.413) */

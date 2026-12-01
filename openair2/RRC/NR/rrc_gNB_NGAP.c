@@ -2046,6 +2046,100 @@ void rrc_gNB_send_NGAP_PDUSESSION_RESOURCE_NOTIFY(gNB_RRC_INST *rrc, gNB_RRC_UE_
     rrc_gNB_cleanup_srb2_only_connected(rrc, UE);
 }
 
+/** @brief QNC: F1 Notify from the DU (TS 38.473 §8.3.7) -> NGAP PDU Session Resource Notify with the
+ * QoS Flow Notify List (TS 38.413 §8.2.4). For each notified DRB, every GBR QoS flow with Notification
+ * Control mapped to that DRB is reported with the DU's cause. The DU's Current QoS Parameters Set Index
+ * refers to the DRB-level alternative list, which is the one of the (highest priority) GBR flow of the
+ * DRB (fill_f1_drb_qos()); it is forwarded only with "not fulfilled" (§8.2.4). */
+void rrc_gNB_process_f1_notify(gNB_RRC_INST *rrc, const f1ap_notify_t *notify)
+{
+  rrc_gNB_ue_context_t *ue_context_p = rrc_gNB_get_ue_context(rrc, notify->gNB_CU_ue_id);
+  if (!ue_context_p) {
+    LOG_W(NR_RRC, "[QNC] F1 Notify for unknown CU UE ID %u, ignored\n", notify->gNB_CU_ue_id);
+    return;
+  }
+  gNB_RRC_UE_t *UE = &ue_context_p->ue_context;
+
+  MessageDef *msg_p = itti_alloc_new_message(TASK_RRC_GNB, rrc->module_id, NGAP_PDUSESSION_RESOURCE_NOTIFY);
+  ngap_pdusession_resource_notify_t *out = &NGAP_PDUSESSION_RESOURCE_NOTIFY(msg_p);
+  out->gNB_ue_ngap_id = UE->rrc_ue_id;
+
+  for (int i = 0; i < notify->drbs_len; i++) {
+    const f1ap_drb_notify_t *d = &notify->drbs[i];
+    const bool fulfilled = d->cause == F1AP_NOTIFICATION_CAUSE_FULFILLED;
+    const drb_t *drb = get_drb(&UE->drbs, d->drb_id);
+    if (!drb) {
+      LOG_W(NR_RRC, "[QNC] UE %d: F1 Notify for unknown DRB %d, ignored\n", UE->rrc_ue_id, d->drb_id);
+      continue;
+    }
+    rrc_pdu_session_param_t *session = find_pduSession(&UE->pduSessions, drb->pdusession_id);
+    if (!session) {
+      LOG_W(NR_RRC, "[QNC] UE %d DRB %d: PDU session %d not found, ignored\n", UE->rrc_ue_id, d->drb_id, drb->pdusession_id);
+      continue;
+    }
+    int idx = -1;
+    if (d->current_qos_para_set_index) {
+      if (fulfilled)
+        LOG_W(NR_RRC,
+              "[QNC] UE %d DRB %d: index %u ignored with cause fulfilled (TS 38.413 §8.2.4)\n",
+              UE->rrc_ue_id,
+              d->drb_id,
+              *d->current_qos_para_set_index);
+      else
+        idx = *d->current_qos_para_set_index;
+    }
+
+    int n_flows = 0;
+    FOR_EACH_SEQ_ARR (nr_rrc_qos_t *, qos, &session->param.qos) {
+      if (qos->drb_id != d->drb_id)
+        continue;
+      const gbr_qos_flow_information_t *gbr = qos->qos.gbr_qos_flow_information;
+      if (!gbr || !gbr->notification_control)
+        continue; // only GBR QoS flows for which Notification Control was requested
+      if (out->nb_qos_flows_notify >= MAX_QOS_FLOWS) {
+        LOG_W(NR_RRC, "[QNC] UE %d: more than %d QoS flows to notify, dropping the rest\n", UE->rrc_ue_id, MAX_QOS_FLOWS);
+        break;
+      }
+      int flow_idx = idx;
+      if (flow_idx > gbr->n_alt) {
+        LOG_W(NR_RRC,
+              "[QNC] UE %d QFI %d: index %d but %u alternative set(s) received from the 5GC: sent without index\n",
+              UE->rrc_ue_id,
+              qos->qos.qfi,
+              flow_idx,
+              gbr->n_alt);
+        flow_idx = -1;
+      }
+      ngap_qos_flow_notify_item_t *f = &out->qos_flows_notify[out->nb_qos_flows_notify++];
+      f->pdu_session_id = session->param.pdusession_id;
+      f->qfi = qos->qos.qfi;
+      f->cause = fulfilled ? NGAP_NOTIFICATION_CAUSE_FULFILLED : NGAP_NOTIFICATION_CAUSE_NOT_FULFILLED;
+      f->alt_index = flow_idx;
+      n_flows++;
+      LOG_I(NR_RRC,
+            "[QNC] UE %d DRB %d -> PDU session %d QFI %d: %s%s\n",
+            UE->rrc_ue_id,
+            d->drb_id,
+            f->pdu_session_id,
+            f->qfi,
+            fulfilled ? "fulfilled" : "not fulfilled",
+            flow_idx > 0 ? ", alternative set fulfilled" : (flow_idx == 0 ? ", not even the lowest alternative" : ""));
+    }
+    if (n_flows == 0)
+      LOG_W(NR_RRC, "[QNC] UE %d DRB %d: no GBR QoS flow with Notification Control, nothing to notify\n", UE->rrc_ue_id, d->drb_id);
+  }
+
+  if (out->nb_qos_flows_notify == 0) {
+    itti_free(ITTI_MSG_ORIGIN_ID(msg_p), msg_p);
+    return;
+  }
+  LOG_I(NR_RRC,
+        "[QNC] NGAP PDU Session Resource Notify: rrc_ue_id %u, %d QoS flow(s)\n",
+        out->gNB_ue_ngap_id,
+        out->nb_qos_flows_notify);
+  itti_send_msg_to_task(TASK_NGAP, rrc->module_id, msg_p);
+}
+
 /** @brief Handle NGAP Paging Indication from the AMF.
  *  For each TAI in the message, matches (PLMN + TAC) against the gNB configuration; on match,
  *  builds an F1AP Paging message and distributes it to all DUs that serve cells in that PLMN. */

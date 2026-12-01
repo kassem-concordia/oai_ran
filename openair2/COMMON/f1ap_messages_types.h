@@ -48,6 +48,7 @@
 
 #define F1AP_DL_RRC_MESSAGE(mSGpTR)                (mSGpTR)->ittiMsg.f1ap_dl_rrc_message
 #define F1AP_UE_CONTEXT_RELEASE_REQ(mSGpTR)        (mSGpTR)->ittiMsg.f1ap_ue_context_release_req
+#define F1AP_NOTIFY(mSGpTR)                        (mSGpTR)->ittiMsg.f1ap_notify
 #define F1AP_UE_CONTEXT_RELEASE_CMD(mSGpTR)        (mSGpTR)->ittiMsg.f1ap_ue_context_release_cmd
 #define F1AP_UE_CONTEXT_RELEASE_COMPLETE(mSGpTR)   (mSGpTR)->ittiMsg.f1ap_ue_context_release_complete
 
@@ -612,6 +613,27 @@ typedef struct f1ap_ue_context_rel_req_s {
   f1ap_Cause_t cause;
   long cause_value;
 } f1ap_ue_context_rel_req_t;
+
+/* QNC: TS 38.473 §8.3.7 Notify / §9.2.2.13 NOTIFY (gNB-DU -> gNB-CU). The DU reports GBR DRBs with
+ * Notification Control whose QoS is not fulfilled any longer, or is fulfilled again. */
+typedef enum { F1AP_NOTIFICATION_CAUSE_FULFILLED, F1AP_NOTIFICATION_CAUSE_NOT_FULFILLED } f1ap_notification_cause_t;
+
+/// DRB Notify Item
+typedef struct f1ap_drb_notify_s {
+  int drb_id;
+  f1ap_notification_cause_t cause;
+  /// Current QoS Parameters Set Index (O, extension id 344, QoSParaSetNotifyIndex 0..8, §9.3.1.124):
+  /// alternative set the DU can currently fulfil; 0 = not even the lowest one. NULL = absent
+  uint8_t *current_qos_para_set_index;
+} f1ap_drb_notify_t;
+
+typedef struct f1ap_notify_s {
+  uint32_t gNB_CU_ue_id;
+  uint32_t gNB_DU_ue_id;
+  /// DRB Notify List (1..maxnoofDRBs)
+  int drbs_len;
+  f1ap_drb_notify_t *drbs;
+} f1ap_notify_t;
 
 typedef struct f1ap_ue_context_rel_cmd_s {
   uint32_t gNB_CU_ue_id;

@@ -45,7 +45,7 @@ static const f1ap_message_processing_t f1ap_messages_processing[][3] = {
     {0, 0, 0}, /* GNBDUResourceCoordination */
     {0, 0, 0}, /* SystemInformationDeliveryCommand */
     {DU_handle_Paging, 0, 0}, /* Paging */
-    {0, 0, 0}, /* Notify */
+    {CU_handle_NOTIFY, 0, 0}, /* Notify (QNC: DU -> CU, initiating message only) */
     {0, 0, 0}, /* WriteReplaceWarning */
     {0, 0, 0}, /* PWSCancel */
     {0, 0, 0}, /* PWSRestartIndication */

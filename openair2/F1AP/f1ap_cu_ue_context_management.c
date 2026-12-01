@@ -88,6 +88,24 @@ int CU_handle_UE_CONTEXT_RELEASE_REQUEST(instance_t instance, sctp_assoc_t assoc
   return 0;
 }
 
+/** @brief QNC: handle F1 NOTIFY (TS 38.473 §8.3.7) from the DU and pass it to the RRC */
+int CU_handle_NOTIFY(instance_t instance, sctp_assoc_t assoc_id, uint32_t stream, F1AP_F1AP_PDU_t *pdu)
+{
+  UNUSED(stream);
+  f1ap_notify_t notify = {0};
+  if (!decode_f1ap_notify(pdu, &notify)) {
+    LOG_E(F1AP, "cannot decode F1 Notify\n");
+    free_f1ap_notify(&notify);
+    return -1;
+  }
+
+  MessageDef *msg = itti_alloc_new_message(TASK_CU_F1, 0, F1AP_NOTIFY);
+  msg->ittiMsgHeader.originInstance = assoc_id;
+  F1AP_NOTIFY(msg) = notify;
+  itti_send_msg_to_task(TASK_RRC_GNB, instance, msg);
+  return 0;
+}
+
 int CU_send_UE_CONTEXT_RELEASE_COMMAND(sctp_assoc_t assoc_id, f1ap_ue_context_rel_cmd_t *cmd)
 {
   F1AP_F1AP_PDU_t *pdu = encode_ue_context_rel_cmd(cmd);

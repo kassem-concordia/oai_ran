@@ -402,6 +402,59 @@ static int set_pusch_target_snr(char *buf, int debug, telnet_printfunc_t prnt)
   return 0;
 }
 
+/** @brief QNC: make the DU send an F1 Notify for a GBR DRB with Notification Control (manual
+ * trigger until the DU QoS monitor exists). The CU-CP turns it into an NGAP PDU Session Resource Notify.
+ * Syntax: qnc_notify DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)] */
+static int trigger_qnc_notify(char *buf, int debug, telnet_printfunc_t prnt)
+{
+  UNUSED(debug);
+  if (!RC.nrmac)
+    ERROR_MSG_RET("no MAC present (run this on the DU or monolithic gNB)\n");
+  if (!buf)
+    ERROR_MSG_RET("usage: qnc_notify DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)]\n");
+
+  char *save = NULL;
+  char *s_drb = strtok_r(buf, " ", &save);
+  char *s_cause = strtok_r(NULL, " ", &save);
+  char *s_idx = strtok_r(NULL, " ", &save);
+  char *s_rnti = strtok_r(NULL, " ", &save);
+  if (!s_drb || !s_cause)
+    ERROR_MSG_RET("usage: qnc_notify DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)]\n");
+
+  char *end;
+  long drb_id = strtol(s_drb, &end, 10);
+  if (*end != 0 || drb_id < 1 || drb_id > 32)
+    ERROR_MSG_RET("invalid DRB ID '%s' (1..32)\n", s_drb);
+
+  bool fulfilled;
+  if (strcmp(s_cause, "fulfilled") == 0)
+    fulfilled = true;
+  else if (strcmp(s_cause, "not_fulfilled") == 0)
+    fulfilled = false;
+  else
+    ERROR_MSG_RET("cause must be 'fulfilled' or 'not_fulfilled', got '%s'\n", s_cause);
+
+  long idx = -1;
+  if (s_idx && strcmp(s_idx, "-") != 0) {
+    idx = strtol(s_idx, &end, 10);
+    if (*end != 0 || idx < 0 || idx > 8)
+      ERROR_MSG_RET("index must be 0..8 or '-', got '%s'\n", s_idx);
+  }
+
+  int rnti = fetch_rnti(s_rnti, prnt);
+  if (rnti < 0)
+    ERROR_MSG_RET("could not identify UE (no UE, no such RNTI, or multiple UEs)\n");
+
+  gNB_MAC_INST *nrmac = RC.nrmac[0];
+  NR_SCHED_LOCK(&nrmac->sched_lock);
+  bool ok = nr_mac_qnc_notify(nrmac, rnti, drb_id, fulfilled, idx);
+  NR_SCHED_UNLOCK(&nrmac->sched_lock);
+  if (!ok)
+    ERROR_MSG_RET("Notify not sent for UE %04x DRB %ld (see DU log)\n", rnti, drb_id);
+  prnt("UE %04x DRB %ld: F1 Notify %s%s sent\n", rnti, drb_id, fulfilled ? "fulfilled" : "not_fulfilled", idx >= 0 ? " + index" : "");
+  return 0;
+}
+
 static telnetshell_cmddef_t cicmds[] = {
     {"get_single_rnti", "", get_single_rnti},
     {"force_reestab", "[rnti(hex,opt)]", trigger_reestab},
@@ -415,6 +468,7 @@ static telnetshell_cmddef_t cicmds[] = {
     {"trigger_n2_ho", "[neighbour_pci(uint32_t),ueId(uint32_t)]", rrc_gNB_trigger_n2_ho},
     {"set_pusch_target_snr", "[somelongSNR(dec)]", set_pusch_target_snr},
     {"pdu_session_release", "[gNB_ue_ngap_id(int,opt)]", trigger_ngap_pdu_session_release},
+    {"qnc_notify", "DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)]", trigger_qnc_notify},
     {"", "", NULL},
 };
 

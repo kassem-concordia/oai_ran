@@ -19,6 +19,9 @@ int DU_send_UE_CONTEXT_SETUP_FAILURE(sctp_assoc_t assoc_id);
  */
 int DU_send_UE_CONTEXT_RELEASE_REQUEST(sctp_assoc_t assoc_id, f1ap_ue_context_rel_req_t *req);
 
+/* QNC: NOTIFY (TS 38.473 §8.3.7), gNB-DU -> gNB-CU */
+int DU_send_NOTIFY(sctp_assoc_t assoc_id, const f1ap_notify_t *notify);
+
 /*
  * UE Context Release Command (gNB-CU initiated)
  */

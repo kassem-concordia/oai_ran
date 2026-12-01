@@ -3927,6 +3927,11 @@ void *rrc_gnb_task(void *args_p)
         free_ue_context_rel_req(&F1AP_UE_CONTEXT_RELEASE_REQ(msg_p));
         break;
 
+      case F1AP_NOTIFY: // QNC: GBR DRB QoS not fulfilled / fulfilled again, from the DU
+        rrc_gNB_process_f1_notify(RC.nrrrc[0], &F1AP_NOTIFY(msg_p));
+        free_f1ap_notify(&F1AP_NOTIFY(msg_p));
+        break;
+
       case F1AP_UE_CONTEXT_RELEASE_COMPLETE:
         rrc_CU_process_ue_context_release_complete(msg_p);
         free_ue_context_rel_cplt(&F1AP_UE_CONTEXT_RELEASE_COMPLETE(msg_p));

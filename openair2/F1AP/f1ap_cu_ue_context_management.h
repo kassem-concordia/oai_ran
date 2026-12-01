@@ -19,6 +19,9 @@ int CU_handle_UE_CONTEXT_SETUP_FAILURE(instance_t instance, sctp_assoc_t assoc_i
  */
 int CU_handle_UE_CONTEXT_RELEASE_REQUEST(instance_t instance, sctp_assoc_t assoc_id, uint32_t stream, F1AP_F1AP_PDU_t *pdu);
 
+/* QNC: NOTIFY (TS 38.473 §8.3.7), gNB-DU -> gNB-CU */
+int CU_handle_NOTIFY(instance_t instance, sctp_assoc_t assoc_id, uint32_t stream, F1AP_F1AP_PDU_t *pdu);
+
 /*
  * UE Context Release (gNB-CU initiated)
  */

@@ -19,6 +19,59 @@
 #include "ngap_gNB_management_procedures.h"
 #include "oai_asn1.h"
 #include "ds/byte_array.h"
+/* QNC: PDU Session Resource Notify List / Notify Transfer / QoS Flow Notify List (TS 38.413 §9.3.4.5) */
+#include "NGAP_PDUSessionResourceNotifyList.h"
+#include "NGAP_PDUSessionResourceNotifyItem.h"
+#include "NGAP_PDUSessionResourceNotifyTransfer.h"
+#include "NGAP_QosFlowNotifyList.h"
+#include "NGAP_QosFlowNotifyItem.h"
+#include "NGAP_NotificationCause.h"
+
+/* asn1c gives every ProtocolExtensionContainer instance a release-specific name
+ * (ProtocolExtensionContainer_<n>P<m>); all share this layout, so build one through it */
+#define NGAP_EXT_CONTAINER_OF(T) \
+  struct {                       \
+    A_SEQUENCE_OF(T) list;       \
+    asn_struct_ctx_t _asn_ctx;   \
+  }
+
+/** @brief QNC: encode the PDU Session Resource Notify Transfer (TS 38.413 §9.3.4.5) of PDU session
+ * @p psi with its QoS Flow Notify List, from the flat list @p f (only items of @p psi are used).
+ * @return the APER buffer (to free by the caller via the NGAP PDU), or an empty one on failure */
+static OCTET_STRING_t encode_qos_flow_notify_transfer(uint8_t psi, int n, const ngap_qos_flow_notify_item_t *f)
+{
+  NGAP_PDUSessionResourceNotifyTransfer_t transfer = {0};
+  transfer.qosFlowNotifyList = calloc_or_fail(1, sizeof(*transfer.qosFlowNotifyList));
+  for (int j = 0; j < n; j++) {
+    if (f[j].pdu_session_id != psi)
+      continue;
+    asn1cSequenceAdd(transfer.qosFlowNotifyList->list, NGAP_QosFlowNotifyItem_t, item);
+    item->qosFlowIdentifier = f[j].qfi;
+    item->notificationCause =
+        f[j].cause == NGAP_NOTIFICATION_CAUSE_FULFILLED ? NGAP_NotificationCause_fulfilled : NGAP_NotificationCause_not_fulfilled;
+    // Alternative QoS Parameters Set Notify Index (extension id 221): only with "not fulfilled" (§8.2.4)
+    if (f[j].alt_index >= 0 && f[j].cause == NGAP_NOTIFICATION_CAUSE_NOT_FULFILLED) {
+      NGAP_EXT_CONTAINER_OF(NGAP_QosFlowNotifyItem_ExtIEs_t) *ext = calloc_or_fail(1, sizeof(*ext));
+      item->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)ext;
+      asn1cSequenceAdd(ext->list, NGAP_QosFlowNotifyItem_ExtIEs_t, e);
+      e->id = NGAP_ProtocolIE_ID_id_CurrentQoSParaSetIndex;
+      e->criticality = NGAP_Criticality_ignore;
+      e->extensionValue.present = NGAP_QosFlowNotifyItem_ExtIEs__extensionValue_PR_AlternativeQoSParaSetNotifyIndex;
+      e->extensionValue.choice.AlternativeQoSParaSetNotifyIndex = f[j].alt_index;
+    }
+  }
+  OCTET_STRING_t out = {0};
+  asn_encode_to_new_buffer_result_t res =
+      asn_encode_to_new_buffer(NULL, ATS_ALIGNED_CANONICAL_PER, &asn_DEF_NGAP_PDUSessionResourceNotifyTransfer, &transfer);
+  ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_PDUSessionResourceNotifyTransfer, &transfer);
+  if (res.buffer != NULL && res.result.encoded > 0) {
+    out.buf = res.buffer;
+    out.size = res.result.encoded;
+  } else {
+    free(res.buffer);
+  }
+  return out;
+}
 
 int ngap_gNB_pdusession_setup_resp(instance_t instance, ngap_pdusession_setup_resp_t *pdusession_setup_resp_p)
 {
@@ -458,6 +511,41 @@ int ngap_gNB_pdusession_resource_notify(instance_t instance, ngap_pdusession_res
     ie->value.choice.RAN_UE_NGAP_ID = msg->gNB_ue_ngap_id;
   }
 
+  /* QNC: PDUSessionResourceNotifyList (optional): one PDU Session Resource Notify Transfer per PDU
+   * session, with the GBR QoS flows not fulfilled any longer / fulfilled again (TS 38.413 §8.2.4) */
+  if (msg->nb_qos_flows_notify > 0) {
+    if (msg->nb_qos_flows_notify > MAX_QOS_FLOWS) {
+      NGAP_WARN("PDU Session Resource Notify with invalid QoS flow notify count %d for gNB_ue_ngap_id %u\n",
+                msg->nb_qos_flows_notify,
+                msg->gNB_ue_ngap_id);
+      ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &pdu);
+      return -1;
+    }
+    asn1cSequenceAdd(out->protocolIEs.list, NGAP_PDUSessionResourceNotifyIEs_t, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceNotifyList;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_PDUSessionResourceNotifyIEs__value_PR_PDUSessionResourceNotifyList;
+    NGAP_PDUSessionResourceNotifyList_t *list = &ie->value.choice.PDUSessionResourceNotifyList;
+    const ngap_qos_flow_notify_item_t *f = msg->qos_flows_notify;
+    for (int i = 0; i < msg->nb_qos_flows_notify; i++) {
+      // one item per PDU session: skip sessions already encoded
+      bool seen = false;
+      for (int k = 0; k < i && !seen; k++)
+        seen = f[k].pdu_session_id == f[i].pdu_session_id;
+      if (seen)
+        continue;
+      OCTET_STRING_t transfer = encode_qos_flow_notify_transfer(f[i].pdu_session_id, msg->nb_qos_flows_notify, f);
+      if (transfer.buf == NULL) {
+        NGAP_ERROR("Failed to encode PDUSessionResourceNotifyTransfer for PDU session %u\n", f[i].pdu_session_id);
+        ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &pdu);
+        return -1;
+      }
+      asn1cSequenceAdd(list->list, NGAP_PDUSessionResourceNotifyItem_t, item);
+      item->pDUSessionID = f[i].pdu_session_id;
+      item->pDUSessionResourceNotifyTransfer = transfer;
+    }
+  }
+
   /* PDUSessionResourceReleasedListNot (optional) */
   if (msg->nb_pdu_sessions_released > 0) {
     if (msg->nb_pdu_sessions_released > NR_MAX_NB_PDU_SESSIONS) {
@@ -508,10 +596,22 @@ int ngap_gNB_pdusession_resource_notify(instance_t instance, ngap_pdusession_res
                                    buffer,
                                    length,
                                    ue_context_p->tx_stream);
-  NGAP_INFO("pdusession_resource_notify sent gNB_UE_NGAP_ID %u amf_ue_ngap_id %lu nb_released %d\n",
+  NGAP_INFO("pdusession_resource_notify sent gNB_UE_NGAP_ID %u amf_ue_ngap_id %lu nb_released %d nb_qos_flows_notify %d\n",
             msg->gNB_ue_ngap_id,
             ue_context_p->amf_ue_ngap_id,
-            msg->nb_pdu_sessions_released);
+            msg->nb_pdu_sessions_released,
+            msg->nb_qos_flows_notify);
+  for (int i = 0; i < msg->nb_qos_flows_notify; i++) {
+    const ngap_qos_flow_notify_item_t *f = &msg->qos_flows_notify[i];
+    const bool not_fulfilled = f->cause == NGAP_NOTIFICATION_CAUSE_NOT_FULFILLED;
+    if (not_fulfilled && f->alt_index >= 0)
+      NGAP_INFO("[QNC]   PDU session %u QFI %u: not fulfilled, alternative QoS parameters set notify index %d\n",
+                f->pdu_session_id,
+                f->qfi,
+                f->alt_index);
+    else
+      NGAP_INFO("[QNC]   PDU session %u QFI %u: %s\n", f->pdu_session_id, f->qfi, not_fulfilled ? "not fulfilled" : "fulfilled");
+  }
 
   ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &pdu);
   return 0;

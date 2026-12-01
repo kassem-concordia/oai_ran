@@ -1265,6 +1265,42 @@ static void test_f1ap_ue_context_release_request()
   printf("%s() successful\n", __func__);
 }
 
+/** QNC: NOTIFY (TS 38.473 §9.2.2.13), DRB not fulfilled with an alternative index + DRB fulfilled again */
+static void test_f1ap_notify()
+{
+  f1ap_notify_t orig = {
+      .gNB_CU_ue_id = 1111,
+      .gNB_DU_ue_id = 2222,
+      .drbs_len = 2,
+  };
+  orig.drbs = calloc_or_fail(orig.drbs_len, sizeof(*orig.drbs));
+  orig.drbs[0] = (f1ap_drb_notify_t){.drb_id = 2, .cause = F1AP_NOTIFICATION_CAUSE_NOT_FULFILLED};
+  _F1_MALLOC(orig.drbs[0].current_qos_para_set_index, 3);
+  orig.drbs[1] = (f1ap_drb_notify_t){.drb_id = 5, .cause = F1AP_NOTIFICATION_CAUSE_FULFILLED};
+
+  F1AP_F1AP_PDU_t *f1enc = encode_f1ap_notify(&orig);
+  F1AP_F1AP_PDU_t *f1dec = f1ap_encode_decode(f1enc);
+  f1ap_msg_free(f1enc);
+
+  f1ap_notify_t decoded = {0};
+  bool ret = decode_f1ap_notify(f1dec, &decoded);
+  AssertFatal(ret, "decode_f1ap_notify(): could not decode message\n");
+  f1ap_msg_free(f1dec);
+
+  ret = eq_f1ap_notify(&orig, &decoded);
+  AssertFatal(ret, "eq_f1ap_notify(): decoded message doesn't match\n");
+  AssertFatal(decoded.drbs[1].current_qos_para_set_index == NULL, "absent index decoded as present\n");
+  free_f1ap_notify(&decoded);
+
+  f1ap_notify_t cp = cp_f1ap_notify(&orig);
+  ret = eq_f1ap_notify(&orig, &cp);
+  AssertFatal(ret, "eq_f1ap_notify(): copied message doesn't match\n");
+  free_f1ap_notify(&orig);
+  free_f1ap_notify(&cp);
+
+  printf("%s() successful\n", __func__);
+}
+
 static void test_f1ap_ue_context_release_command()
 {
   f1ap_ue_context_rel_cmd_t orig = {
@@ -2520,6 +2556,7 @@ int main()
   test_f1ap_ue_context_modification_response();
   test_f1ap_ue_context_modification_response_simple();
   test_f1ap_ue_context_release_request();
+  test_f1ap_notify();
   test_f1ap_ue_context_release_command();
   test_f1ap_ue_context_release_complete();
   test_f1ap_positioning_information_request();

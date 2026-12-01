@@ -92,6 +92,15 @@ static void ue_context_release_request_direct(const f1ap_ue_context_rel_req_t* r
   itti_send_msg_to_task(TASK_RRC_GNB, 0, msg);
 }
 
+/* QNC: F1 Notify, monolithic gNB: straight to the RRC (which frees the copy) */
+static void notify_direct(const f1ap_notify_t *notify)
+{
+  MessageDef *msg = itti_alloc_new_message(TASK_MAC_GNB, 0, F1AP_NOTIFY);
+  msg->ittiMsgHeader.originInstance = -1; // means monolithic
+  F1AP_NOTIFY(msg) = cp_f1ap_notify(notify);
+  itti_send_msg_to_task(TASK_RRC_GNB, 0, msg);
+}
+
 static void ue_context_release_complete_direct(const f1ap_ue_context_rel_cplt_t *complete)
 {
   MessageDef *msg = itti_alloc_new_message(TASK_MAC_GNB, 0, F1AP_UE_CONTEXT_RELEASE_COMPLETE);
@@ -168,6 +177,7 @@ void mac_rrc_ul_direct_init(struct nr_mac_rrc_ul_if_s *mac_rrc)
   mac_rrc->ue_context_modification_required = ue_context_modification_required_direct;
   mac_rrc->ue_context_release_request = ue_context_release_request_direct;
   mac_rrc->ue_context_release_complete = ue_context_release_complete_direct;
+  mac_rrc->notify = notify_direct;
   mac_rrc->initial_ul_rrc_message_transfer = initial_ul_rrc_message_transfer_direct;
   mac_rrc->trp_information_response = trp_information_response_direct;
   mac_rrc->trp_information_failure = trp_information_failure_direct;

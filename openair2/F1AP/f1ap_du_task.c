@@ -173,6 +173,11 @@ void *F1AP_DU_task(void *arg)
                                            &F1AP_UE_CONTEXT_RELEASE_REQ(msg));
         break;
 
+      case F1AP_NOTIFY: // from MAC (QNC: GBR DRB QoS not fulfilled / fulfilled again)
+        DU_send_NOTIFY(assoc_id, &F1AP_NOTIFY(msg));
+        free_f1ap_notify(&F1AP_NOTIFY(msg));
+        break;
+
       case F1AP_UE_CONTEXT_RELEASE_COMPLETE:
         DU_send_UE_CONTEXT_RELEASE_COMPLETE(assoc_id, &F1AP_UE_CONTEXT_RELEASE_COMPLETE(msg));
         break;

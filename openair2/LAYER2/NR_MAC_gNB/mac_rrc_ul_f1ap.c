@@ -107,6 +107,14 @@ static void ue_context_release_request_f1ap(const f1ap_ue_context_rel_req_t* req
   itti_send_msg_to_task(TASK_DU_F1, 0, msg);
 }
 
+/* QNC: F1 Notify -> DU F1AP task, which encodes and sends it (and frees the copy) */
+static void notify_f1ap(const f1ap_notify_t *notify)
+{
+  MessageDef *msg = itti_alloc_new_message(TASK_MAC_GNB, 0, F1AP_NOTIFY);
+  F1AP_NOTIFY(msg) = cp_f1ap_notify(notify);
+  itti_send_msg_to_task(TASK_DU_F1, 0, msg);
+}
+
 static void ue_context_release_complete_f1ap(const f1ap_ue_context_rel_cplt_t *complete)
 {
   newGtpuDeleteAllTunnels(0, complete->gNB_DU_ue_id);
@@ -177,6 +185,7 @@ void mac_rrc_ul_f1ap_init(struct nr_mac_rrc_ul_if_s *mac_rrc)
   mac_rrc->ue_context_modification_required = ue_context_modification_required_f1ap;
   mac_rrc->ue_context_release_request = ue_context_release_request_f1ap;
   mac_rrc->ue_context_release_complete = ue_context_release_complete_f1ap;
+  mac_rrc->notify = notify_f1ap;
   mac_rrc->initial_ul_rrc_message_transfer = initial_ul_rrc_message_transfer_f1ap;
   mac_rrc->trp_information_response = trp_information_response_f1ap;
   mac_rrc->trp_information_failure = trp_information_failure_f1ap;

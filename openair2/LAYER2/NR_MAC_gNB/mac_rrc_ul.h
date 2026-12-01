@@ -19,6 +19,8 @@ typedef void (*ue_context_modification_response_func_t)(const f1ap_ue_context_mo
 typedef void (*ue_context_modification_required_func_t)(const f1ap_ue_context_modif_required_t *t);
 typedef void (*ue_context_release_request_func_t)(const f1ap_ue_context_rel_req_t* req);
 typedef void (*ue_context_release_complete_func_t)(const f1ap_ue_context_rel_cplt_t *complete);
+/// QNC: F1 Notify, GBR DRB QoS not fulfilled / fulfilled again (TS 38.473 §8.3.7)
+typedef void (*notify_func_t)(const f1ap_notify_t *notify);
 
 typedef void (*initial_ul_rrc_message_transfer_func_t)(module_id_t module_id, const f1ap_initial_ul_rrc_message_t *ul_rrc);
 typedef void (*trp_information_response_func_t)(const f1ap_trp_information_resp_t *resp);

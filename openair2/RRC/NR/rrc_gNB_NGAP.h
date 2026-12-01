@@ -59,6 +59,10 @@ void rrc_gNB_send_NGAP_PDUSESSION_RELEASE_RESPONSE(gNB_RRC_INST *rrc, gNB_RRC_UE
 
 void rrc_gNB_send_NGAP_PDUSESSION_RESOURCE_NOTIFY(gNB_RRC_INST *rrc, gNB_RRC_UE_t *UE, uint8_t xid);
 
+/* QNC: F1 Notify (TS 38.473 §8.3.7) -> NGAP PDU Session Resource Notify, QoS Flow Notify List (TS 38.413 §8.2.4) */
+struct f1ap_notify_s;
+void rrc_gNB_process_f1_notify(gNB_RRC_INST *rrc, const struct f1ap_notify_s *notify);
+
 void nr_rrc_pdcp_config_security(gNB_RRC_UE_t *UE, bool enable_ciphering);
 
 int rrc_gNB_process_PAGING_IND(gNB_RRC_INST *rrc, const instance_t instance, const ngap_paging_ind_t *msg);

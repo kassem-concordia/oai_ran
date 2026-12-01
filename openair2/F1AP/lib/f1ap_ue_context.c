@@ -21,6 +21,12 @@
 #include "F1AP_AlternativeQoSParaSetList.h"
 #include "F1AP_AlternativeQoSParaSetItem.h"
 #include "F1AP_PacketErrorRate.h"
+/* QNC: NOTIFY (DRB Notify List, Notification Cause, Current QoS Parameters Set Index id 344) */
+#include "F1AP_Notify.h"
+#include "F1AP_DRB-Notify-List.h"
+#include "F1AP_DRB-Notify-Item.h"
+#include "F1AP_Notification-Cause.h"
+#include "F1AP_asn_constant.h"
 
 static F1AP_CUtoDURRCInformation_t encode_cu_to_du_rrc_info(const f1ap_cu_to_du_rrc_info_t *cu2du)
 {
@@ -2692,4 +2698,185 @@ void free_ue_context_rel_cplt(f1ap_ue_context_rel_cplt_t *cplt)
 {
   // nothing to free
   UNUSED(cplt);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * QNC: NOTIFY (TS 38.473 §8.3.7, message §9.2.2.13), gNB-DU -> gNB-CU, class 2 (no response)
+ * --------------------------------------------------------------------------------------------- */
+
+static F1AP_Notification_Cause_t notification_cause_to_asn1(f1ap_notification_cause_t c)
+{
+  return c == F1AP_NOTIFICATION_CAUSE_FULFILLED ? F1AP_Notification_Cause_fulfilled : F1AP_Notification_Cause_not_fulfilled;
+}
+
+/**
+ * @brief Encode F1 NOTIFY to ASN.1
+ */
+struct F1AP_F1AP_PDU *encode_f1ap_notify(const f1ap_notify_t *msg)
+{
+  DevAssert(msg->drbs_len > 0 && msg->drbs_len <= F1AP_maxnoofDRBs);
+  F1AP_F1AP_PDU_t *pdu = calloc_or_fail(1, sizeof(*pdu));
+
+  /* Message Type */
+  pdu->present = F1AP_F1AP_PDU_PR_initiatingMessage;
+  asn1cCalloc(pdu->choice.initiatingMessage, tmp);
+  tmp->procedureCode = F1AP_ProcedureCode_id_Notify;
+  tmp->criticality = F1AP_Criticality_ignore;
+  tmp->value.present = F1AP_InitiatingMessage__value_PR_Notify;
+  F1AP_Notify_t *out = &tmp->value.choice.Notify;
+
+  /* mandatory: GNB_CU_UE_F1AP_ID */
+  asn1cSequenceAdd(out->protocolIEs.list, F1AP_NotifyIEs_t, ie1);
+  ie1->id = F1AP_ProtocolIE_ID_id_gNB_CU_UE_F1AP_ID;
+  ie1->criticality = F1AP_Criticality_reject;
+  ie1->value.present = F1AP_NotifyIEs__value_PR_GNB_CU_UE_F1AP_ID;
+  ie1->value.choice.GNB_CU_UE_F1AP_ID = msg->gNB_CU_ue_id;
+
+  /* mandatory: GNB_DU_UE_F1AP_ID */
+  asn1cSequenceAdd(out->protocolIEs.list, F1AP_NotifyIEs_t, ie2);
+  ie2->id = F1AP_ProtocolIE_ID_id_gNB_DU_UE_F1AP_ID;
+  ie2->criticality = F1AP_Criticality_reject;
+  ie2->value.present = F1AP_NotifyIEs__value_PR_GNB_DU_UE_F1AP_ID;
+  ie2->value.choice.GNB_DU_UE_F1AP_ID = msg->gNB_DU_ue_id;
+
+  /* mandatory: DRB Notify List */
+  asn1cSequenceAdd(out->protocolIEs.list, F1AP_NotifyIEs_t, ie3);
+  ie3->id = F1AP_ProtocolIE_ID_id_DRB_Notify_List;
+  ie3->criticality = F1AP_Criticality_reject;
+  ie3->value.present = F1AP_NotifyIEs__value_PR_DRB_Notify_List;
+  for (int i = 0; i < msg->drbs_len; i++) {
+    const f1ap_drb_notify_t *drb = &msg->drbs[i];
+    asn1cSequenceAdd(ie3->value.choice.DRB_Notify_List, F1AP_DRB_Notify_ItemIEs_t, itie);
+    itie->id = F1AP_ProtocolIE_ID_id_DRB_Notify_Item;
+    itie->criticality = F1AP_Criticality_reject;
+    itie->value.present = F1AP_DRB_Notify_ItemIEs__value_PR_DRB_Notify_Item;
+    F1AP_DRB_Notify_Item_t *item = &itie->value.choice.DRB_Notify_Item;
+    item->dRBID = drb->drb_id;
+    item->notification_Cause = notification_cause_to_asn1(drb->cause);
+    /* optional: Current QoS Parameters Set Index (extension id 344) */
+    if (drb->current_qos_para_set_index != NULL) {
+      DevAssert(*drb->current_qos_para_set_index <= MAX_ALT_QOS_PARA_SETS);
+      F1AP_EXT_CONTAINER_OF(F1AP_DRB_Notify_ItemExtIEs_t) *ext = calloc_or_fail(1, sizeof(*ext));
+      item->iE_Extensions = (struct F1AP_ProtocolExtensionContainer *)ext;
+      asn1cSequenceAdd(ext->list, F1AP_DRB_Notify_ItemExtIEs_t, e);
+      e->id = F1AP_ProtocolIE_ID_id_CurrentQoSParaSetIndex;
+      e->criticality = F1AP_Criticality_ignore;
+      e->extensionValue.present = F1AP_DRB_Notify_ItemExtIEs__extensionValue_PR_QoSParaSetNotifyIndex;
+      e->extensionValue.choice.QoSParaSetNotifyIndex = *drb->current_qos_para_set_index;
+    }
+  }
+
+  return pdu;
+}
+
+/**
+ * @brief Decode F1 NOTIFY
+ */
+bool decode_f1ap_notify(const struct F1AP_F1AP_PDU *pdu, f1ap_notify_t *out)
+{
+  DevAssert(out != NULL);
+  memset(out, 0, sizeof(*out));
+
+  F1AP_Notify_t *in = &pdu->choice.initiatingMessage->value.choice.Notify;
+  F1AP_NotifyIEs_t *ie;
+  F1AP_LIB_FIND_IE(F1AP_NotifyIEs_t, ie, &in->protocolIEs.list, F1AP_ProtocolIE_ID_id_gNB_CU_UE_F1AP_ID, true);
+  F1AP_LIB_FIND_IE(F1AP_NotifyIEs_t, ie, &in->protocolIEs.list, F1AP_ProtocolIE_ID_id_gNB_DU_UE_F1AP_ID, true);
+  F1AP_LIB_FIND_IE(F1AP_NotifyIEs_t, ie, &in->protocolIEs.list, F1AP_ProtocolIE_ID_id_DRB_Notify_List, true);
+
+  for (int i = 0; i < in->protocolIEs.list.count; ++i) {
+    ie = in->protocolIEs.list.array[i];
+    AssertError(ie != NULL, return false, "in->protocolIEs.list.array[i] is NULL");
+    switch (ie->id) {
+      case F1AP_ProtocolIE_ID_id_gNB_CU_UE_F1AP_ID:
+        _EQ_CHECK_INT(ie->value.present, F1AP_NotifyIEs__value_PR_GNB_CU_UE_F1AP_ID);
+        out->gNB_CU_ue_id = ie->value.choice.GNB_CU_UE_F1AP_ID;
+        break;
+      case F1AP_ProtocolIE_ID_id_gNB_DU_UE_F1AP_ID:
+        _EQ_CHECK_INT(ie->value.present, F1AP_NotifyIEs__value_PR_GNB_DU_UE_F1AP_ID);
+        out->gNB_DU_ue_id = ie->value.choice.GNB_DU_UE_F1AP_ID;
+        break;
+      case F1AP_ProtocolIE_ID_id_DRB_Notify_List: {
+        _EQ_CHECK_INT(ie->value.present, F1AP_NotifyIEs__value_PR_DRB_Notify_List);
+        const F1AP_DRB_Notify_List_t *list = &ie->value.choice.DRB_Notify_List;
+        _F1_CHECK_EXP(list->list.count > 0 && list->list.count <= F1AP_maxnoofDRBs);
+        out->drbs_len = list->list.count;
+        out->drbs = calloc_or_fail(out->drbs_len, sizeof(*out->drbs));
+        for (int d = 0; d < list->list.count; d++) {
+          const F1AP_DRB_Notify_ItemIEs_t *itie = (const F1AP_DRB_Notify_ItemIEs_t *)list->list.array[d];
+          _EQ_CHECK_LONG(itie->id, F1AP_ProtocolIE_ID_id_DRB_Notify_Item);
+          _EQ_CHECK_INT(itie->value.present, F1AP_DRB_Notify_ItemIEs__value_PR_DRB_Notify_Item);
+          const F1AP_DRB_Notify_Item_t *item = &itie->value.choice.DRB_Notify_Item;
+          f1ap_drb_notify_t *drb = &out->drbs[d];
+          drb->drb_id = item->dRBID;
+          drb->cause = item->notification_Cause == F1AP_Notification_Cause_fulfilled ? F1AP_NOTIFICATION_CAUSE_FULFILLED
+                                                                                      : F1AP_NOTIFICATION_CAUSE_NOT_FULFILLED;
+          if (item->iE_Extensions != NULL) {
+            const asn_anonymous_sequence_ *exts = _A_CSEQUENCE_FROM_VOID(item->iE_Extensions);
+            for (int e = 0; e < exts->count; e++) {
+              const F1AP_DRB_Notify_ItemExtIEs_t *ext = exts->array[e];
+              if (ext->id != F1AP_ProtocolIE_ID_id_CurrentQoSParaSetIndex
+                  || ext->extensionValue.present != F1AP_DRB_Notify_ItemExtIEs__extensionValue_PR_QoSParaSetNotifyIndex)
+                continue; // e.g. TSC Traffic Characteristics Feedback: not used
+              const long idx = ext->extensionValue.choice.QoSParaSetNotifyIndex;
+              _F1_CHECK_EXP(idx >= 0 && idx <= MAX_ALT_QOS_PARA_SETS);
+              _F1_MALLOC(drb->current_qos_para_set_index, (uint8_t)idx);
+            }
+          }
+        }
+      } break;
+      default:
+        PRINT_ERROR("F1AP_ProtocolIE_ID_id %ld unknown, skipping\n", ie->id);
+        break;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * @brief F1 NOTIFY deep copy
+ */
+f1ap_notify_t cp_f1ap_notify(const f1ap_notify_t *orig)
+{
+  f1ap_notify_t cp = {
+      .gNB_CU_ue_id = orig->gNB_CU_ue_id,
+      .gNB_DU_ue_id = orig->gNB_DU_ue_id,
+      .drbs_len = orig->drbs_len,
+  };
+  cp.drbs = calloc_or_fail(cp.drbs_len, sizeof(*cp.drbs));
+  for (int i = 0; i < cp.drbs_len; i++) {
+    cp.drbs[i].drb_id = orig->drbs[i].drb_id;
+    cp.drbs[i].cause = orig->drbs[i].cause;
+    if (orig->drbs[i].current_qos_para_set_index != NULL)
+      _F1_MALLOC(cp.drbs[i].current_qos_para_set_index, *orig->drbs[i].current_qos_para_set_index);
+  }
+  return cp;
+}
+
+/**
+ * @brief F1 NOTIFY equality check
+ */
+bool eq_f1ap_notify(const f1ap_notify_t *a, const f1ap_notify_t *b)
+{
+  _EQ_CHECK_INT(a->gNB_CU_ue_id, b->gNB_CU_ue_id);
+  _EQ_CHECK_INT(a->gNB_DU_ue_id, b->gNB_DU_ue_id);
+  _EQ_CHECK_INT(a->drbs_len, b->drbs_len);
+  for (int i = 0; i < a->drbs_len; i++) {
+    _EQ_CHECK_INT(a->drbs[i].drb_id, b->drbs[i].drb_id);
+    _EQ_CHECK_INT(a->drbs[i].cause, b->drbs[i].cause);
+    _EQ_CHECK_OPTIONAL_IE(&a->drbs[i], &b->drbs[i], current_qos_para_set_index, _EQ_CHECK_INT);
+  }
+  return true;
+}
+
+/**
+ * @brief Free allocated F1 NOTIFY
+ */
+void free_f1ap_notify(f1ap_notify_t *msg)
+{
+  for (int i = 0; i < msg->drbs_len; i++)
+    free(msg->drbs[i].current_qos_para_set_index);
+  free(msg->drbs);
+  msg->drbs = NULL;
+  msg->drbs_len = 0;
 }

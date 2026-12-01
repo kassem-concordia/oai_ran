@@ -4196,6 +4196,81 @@ bool nr_mac_request_release_ue(const gNB_MAC_INST *nrmac, int rnti)
   return true;
 }
 
+/** @brief QNC: report to the CU-CP (F1 Notify, TS 38.473 §8.3.7) that the GBR QoS of a DRB with
+ * Notification Control is not fulfilled any longer, or fulfilled again.
+ * Entry point for the DU QoS monitor (to come); also used by the telnet command "ci qnc_notify".
+ * The caller must hold nrmac->sched_lock.
+ * \param alt_index for "not fulfilled": alternative QoS parameters set the DU can currently fulfil
+ *        (1..n_alt), 0 = not even the lowest one, -1 = no index. Ignored with "fulfilled"
+ *        (TS 38.413 §8.2.4: the index only accompanies "not fulfilled").
+ * \returns true if the Notify was sent */
+bool nr_mac_qnc_notify(gNB_MAC_INST *nrmac, rnti_t rnti, int drb_id, bool fulfilled, int alt_index)
+{
+  NR_UE_info_t *UE = find_nr_UE(&nrmac->UE_info, rnti);
+  if (!UE) {
+    LOG_W(NR_MAC, "[QNC] UE %04x not found, no Notify\n", rnti);
+    return false;
+  }
+  if (!du_exists_f1_ue_data(rnti)) {
+    LOG_W(NR_MAC, "[QNC] UE %04x: no CU-UE ID stored, no Notify\n", rnti);
+    return false;
+  }
+  const nr_lc_config_t *lc = NULL;
+  for (int i = 0; i < seq_arr_size(&UE->UE_sched_ctrl.lc_config); i++) {
+    const nr_lc_config_t *c = seq_arr_at(&UE->UE_sched_ctrl.lc_config, i);
+    if (c->drb_id == drb_id)
+      lc = c;
+  }
+  if (!lc || !lc->is_gbr || !lc->gbr.notification_control) {
+    LOG_W(NR_MAC, "[QNC] UE %04x DRB %d is not a GBR DRB with Notification Control, no Notify\n", rnti, drb_id);
+    return false;
+  }
+  if (fulfilled && alt_index >= 0) {
+    LOG_W(NR_MAC, "[QNC] UE %04x DRB %d: index %d ignored with cause fulfilled\n", rnti, drb_id, alt_index);
+    alt_index = -1;
+  }
+  if (alt_index > lc->gbr.n_alt) {
+    LOG_W(NR_MAC, "[QNC] UE %04x DRB %d: index %d but only %u alternative set(s), no Notify\n", rnti, drb_id, alt_index, lc->gbr.n_alt);
+    return false;
+  }
+
+  uint8_t idx = alt_index >= 0 ? alt_index : 0;
+  f1ap_drb_notify_t drb = {
+      .drb_id = drb_id,
+      .cause = fulfilled ? F1AP_NOTIFICATION_CAUSE_FULFILLED : F1AP_NOTIFICATION_CAUSE_NOT_FULFILLED,
+      .current_qos_para_set_index = alt_index >= 0 ? &idx : NULL,
+  };
+  f1_ue_data_t ue_data = du_get_f1_ue_data(rnti);
+  f1ap_notify_t notify = {
+      .gNB_CU_ue_id = ue_data.secondary_ue,
+      .gNB_DU_ue_id = rnti,
+      .drbs_len = 1,
+      .drbs = &drb,
+  };
+  if (alt_index > 0) {
+    const alt_qos_param_set_t *alt = &lc->gbr.alt[alt_index - 1];
+    LOG_I(NR_MAC,
+          "[QNC] UE %04x DRB %d LCID %d: Notify not fulfilled, can fulfil alternative %d (index %u, GFBR DL %lu UL %lu bit/s)\n",
+          rnti,
+          drb_id,
+          lc->lcid,
+          alt_index,
+          alt->index,
+          (unsigned long)alt->gfbr_dl,
+          (unsigned long)alt->gfbr_ul);
+  } else {
+    LOG_I(NR_MAC,
+          "[QNC] UE %04x DRB %d LCID %d: Notify %s%s\n",
+          rnti,
+          drb_id,
+          lc->lcid,
+          fulfilled ? "fulfilled" : "not fulfilled",
+          alt_index == 0 ? " (index 0: not even the lowest alternative)" : "");
+  }
+  nrmac->mac_rrc.notify(&notify); // copies the message
+  return true;
+}
+
 bool nr_mac_check_ul_failure(gNB_MAC_INST *nrmac, int rnti, NR_UE_sched_ctrl_t *sched_ctrl)
 {
   if (!sched_ctrl->ul_failure)
