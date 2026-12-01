@@ -1729,8 +1729,8 @@ static bool e1_decode_pdu_session_to_mod_item(pdu_session_to_mod_t *out, const E
   out->sessionId = in->pDU_Session_ID;
   // DRB to modify list
   E1AP_DRB_To_Modify_List_NG_RAN_t *drb2ModList = in->dRB_To_Modify_List_NG_RAN;
-  out->numDRB2Modify = drb2ModList->list.count;
-  for (int j = 0; j < drb2ModList->list.count; j++) {
+  out->numDRB2Modify = drb2ModList ? drb2ModList->list.count : 0;
+  for (int j = 0; j < out->numDRB2Modify; j++) {
     DRB_nGRAN_to_mod_t *drb = out->DRBnGRanModList + j;
     // DRB to modify item
     E1AP_DRB_To_Modify_Item_NG_RAN_t *drb2Mod = drb2ModList->list.array[j];
