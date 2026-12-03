@@ -413,11 +413,14 @@ static int trigger_qnc_notify(char *buf, int debug, telnet_printfunc_t prnt)
   if (!buf)
     ERROR_MSG_RET("usage: qnc_notify DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)]\n");
 
+  /* the telnet client ends the line with "\r\n": also split on CR/LF/TAB, so that the last
+   * argument does not keep a trailing '\r' */
+  const char *delim = " \t\r\n";
   char *save = NULL;
-  char *s_drb = strtok_r(buf, " ", &save);
-  char *s_cause = strtok_r(NULL, " ", &save);
-  char *s_idx = strtok_r(NULL, " ", &save);
-  char *s_rnti = strtok_r(NULL, " ", &save);
+  char *s_drb = strtok_r(buf, delim, &save);
+  char *s_cause = strtok_r(NULL, delim, &save);
+  char *s_idx = strtok_r(NULL, delim, &save);
+  char *s_rnti = strtok_r(NULL, delim, &save);
   if (!s_drb || !s_cause)
     ERROR_MSG_RET("usage: qnc_notify DRB_ID fulfilled|not_fulfilled [INDEX(0..8)|-] [rnti(hex,opt)]\n");
 
