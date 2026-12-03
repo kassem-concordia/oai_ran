@@ -188,6 +188,9 @@ void gNB_dlsch_ulsch_scheduler(module_id_t module_idP, const int cell_id, frame_
     }
   }
 
+  // QNC: DU QoS monitor of GBR DRBs with Notification Control (runs every 100 ms; sched_lock held)
+  nr_mac_qnc_monitor_tick(gNB, frame, slot);
+
   nr_measgap_scheduling(gNB, cell, frame, slot);
   nr_mac_update_timers(gNB, cell);
 

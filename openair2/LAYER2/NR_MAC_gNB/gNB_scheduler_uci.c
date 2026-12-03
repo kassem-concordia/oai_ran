@@ -366,6 +366,27 @@ int get_pucch_resourceid(NR_PUCCH_Config_t *pucch_Config, int O_uci, int pucch_r
   return *resource_id;
 }
 
+/** @brief QNC: account the RLC bytes/PDUs per LCID of a TB whose HARQ outcome is final, as
+ * acknowledged or lost (used by the DU QoS monitor for RLC UM: delivered bytes and PER) */
+static void account_dl_harq_lc(NR_UE_info_t *UE, NR_UE_harq_t *harq, bool acked)
+{
+  NR_mac_stats_t *st = &UE->mac_stats;
+  for (int lcid = 0; lcid < NR_MAX_NUM_LCID && lcid < 64; lcid++) {
+    if (harq->lc_pdus[lcid] == 0)
+      continue;
+    if (acked) {
+      st->dl_harq_acked_bytes[lcid] += harq->lc_bytes[lcid];
+      st->dl_harq_acked_pdus[lcid] += harq->lc_pdus[lcid];
+    } else {
+      st->dl_harq_lost_bytes[lcid] += harq->lc_bytes[lcid];
+      st->dl_harq_lost_pdus[lcid] += harq->lc_pdus[lcid];
+    }
+  }
+  // accounted once: a later abort of this HARQ process must not count the same TB again
+  memset(harq->lc_bytes, 0, sizeof(harq->lc_bytes));
+  memset(harq->lc_pdus, 0, sizeof(harq->lc_pdus));
+}
+
 static void handle_dl_harq(nr_cell_sched_t *cell, NR_UE_info_t * UE, int8_t harq_pid, bool success, int harq_round_max)
 {
   NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
@@ -373,10 +394,12 @@ static void handle_dl_harq(nr_cell_sched_t *cell, NR_UE_info_t * UE, int8_t harq
   harq->feedback_slot = -1;
   harq->is_waiting = false;
   if (success) {
+    account_dl_harq_lc(UE, harq, true); // QNC
     if (harq->sched_pdsch.action)
       harq->sched_pdsch.action(cell, UE);
     finish_nr_dl_harq(sched_ctrl, harq_pid);
   } else if (harq->round >= harq_round_max - 1) {
+    account_dl_harq_lc(UE, harq, false); // QNC: last HARQ attempt failed, the TB is lost
     abort_nr_dl_harq(UE, harq_pid);
     LOG_D(NR_MAC, "retransmission error for UE %04x (total %"PRIu64")\n", UE->rnti, UE->mac_stats.dl.errors);
   } else {

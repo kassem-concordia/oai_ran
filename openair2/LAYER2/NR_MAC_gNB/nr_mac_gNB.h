@@ -548,6 +548,10 @@ typedef struct NR_UE_harq {
   /* Transport block to be sent using this HARQ process */
   byte_array_t transportBlock;
   uint32_t tb_size;  // size of currently stored TB
+  /// QNC: RLC bytes / PDUs of each LCID in the TB of this HARQ process (set at the initial
+  /// transmission, accounted as acknowledged or lost when the HARQ outcome is final)
+  uint32_t lc_bytes[NR_MAX_NUM_LCID];
+  uint16_t lc_pdus[NR_MAX_NUM_LCID];
   bool start_tci_timer;
   /// sched_pdsch keeps information on MCS etc used for the initial transmission
   NR_sched_pdsch_t sched_pdsch;
@@ -625,6 +629,29 @@ typedef struct NR_QoS_config_s {
   int priority;
 } NR_QoS_config_t;
 
+/** QNC: state of the DU QoS monitor of one GBR DRB with Notification Control (DL, GFBR only).
+ * Logic ported from OCUDU du_drb_qos_monitor; see nr_mac_qnc_monitor_tick(). All-zero = not started. */
+typedef struct nr_qnc_monitor_s {
+  bool started;
+  /// ticks elapsed in the current Averaging Window
+  int ticks;
+  /// RLC counters at the start of the window: offered = accepted (rxsdu) + rejected (txpdu_dd, AM)
+  /// SDU bytes; delivered = acknowledged SDU bytes (AM) or transmitted PDU bytes (UM)
+  uint64_t start_rxsdu_bytes;
+  uint32_t start_txpdu_dd_bytes;
+  uint64_t start_txsdu_bytes;
+  uint32_t start_txpdu_bytes;
+  /// UM: HARQ-based counters at the start of the window (delivered bytes, PER)
+  uint64_t start_harq_acked_bytes;
+  uint32_t start_harq_acked_pdus;
+  uint32_t start_harq_lost_pdus;
+  /// level last notified: 0 = QoS profile, 1..n_alt = alternative set (list position), n_alt + 1 = none
+  int current_level;
+  /// improvement hysteresis: consecutive improved windows so far, and worst level seen among them
+  int improved_windows;
+  int improved_level;
+} nr_qnc_monitor_t;
+
 typedef struct nr_lc_config {
   uint8_t lcid;
   /// flag if corresponding RB is suspended
@@ -641,6 +668,11 @@ typedef struct nr_lc_config {
   /// Notification Control (TS 38.473 §9.3.1.56) and the Alternative QoS Parameters Set List (id 343)
   bool is_gbr;
   gbr_qos_flow_information_t gbr;
+  /// QNC: PER of the DRB's QoS profile (signaled for a dynamic 5QI, TS 23.501 Table 5.7.4-1 for a
+  /// standardized GBR 5QI); 0 = unknown (PER of the QoS profile not checked)
+  double profile_per;
+  /// QNC: DU QoS monitor state (used only if is_gbr && gbr.notification_control)
+  nr_qnc_monitor_t qnc_mon;
 } nr_lc_config_t;
 
 typedef struct nr_power_control {
@@ -777,6 +809,12 @@ typedef struct NR_mac_stats {
   char srs_stats[50]; // Statistics may differ depending on SRS usage
   int deltaMCS;
   int NPRB;
+  /// QNC: cumulative DL RLC bytes / PDUs per LCID whose TB was finally acknowledged (HARQ ACK, possibly
+  /// after retransmissions) or lost (last HARQ attempt failed)
+  uint64_t dl_harq_acked_bytes[64];
+  uint64_t dl_harq_lost_bytes[64];
+  uint32_t dl_harq_acked_pdus[64];
+  uint32_t dl_harq_lost_pdus[64];
 } NR_mac_stats_t;
 
 typedef struct NR_bler_options {

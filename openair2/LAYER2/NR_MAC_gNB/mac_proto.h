@@ -544,6 +544,8 @@ void nr_mac_release_ue(gNB_MAC_INST *mac, int rnti);
 bool nr_mac_request_release_ue(const gNB_MAC_INST *nrmac, int rnti);
 /// QNC: send F1 Notify for a GBR DRB with Notification Control (caller holds sched_lock)
 bool nr_mac_qnc_notify(gNB_MAC_INST *nrmac, rnti_t rnti, int drb_id, bool fulfilled, int alt_index);
+/// QNC: DU QoS monitor of the GBR DRBs with Notification Control (call every slot, sched_lock held)
+void nr_mac_qnc_monitor_tick(gNB_MAC_INST *nrmac, frame_t frame, slot_t slot);
 void clean_bwp_structures(NR_SpCellConfig_t *spCellConfig);
 
 bool nr_mac_ue_is_active(const NR_UE_info_t *ue);

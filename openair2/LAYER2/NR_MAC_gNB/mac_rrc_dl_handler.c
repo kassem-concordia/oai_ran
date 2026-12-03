@@ -294,6 +294,37 @@ static NR_QoS_config_t get_qos_config(const f1ap_qos_flow_param_t *qos)
   return qos_c;
 }
 
+/** @brief QNC: PER scalar x 10^-exponent as a number */
+static double qnc_per_value(int scalar, int exponent)
+{
+  double v = scalar;
+  for (int i = 0; i < exponent; i++)
+    v /= 10.0;
+  return v;
+}
+
+/** @brief QNC: PER of the QoS profile of a DRB, for the DU QoS monitor: signaled for a dynamic 5QI,
+ * TS 23.501 Table 5.7.4-1 for a standardized GBR 5QI, 0 (= unknown, not checked) otherwise */
+static double qnc_profile_per(const f1ap_qos_flow_param_t *qos)
+{
+  if (qos->qos_type == DYNAMIC)
+    return qnc_per_value(qos->dyn.per.scalar, qos->dyn.per.exponent);
+  switch (qos->nondyn.fiveQI) {
+    case 1: case 65: case 66: case 75:
+      return 1e-2;
+    case 2: case 3: case 67:
+      return 1e-3;
+    case 72: case 76:
+      return 1e-4;
+    case 4: case 71:
+      return 1e-6;
+    case 73: case 74:
+      return 1e-8;
+    default:
+      return 0; // not a standardized GBR 5QI
+  }
+}
+
 /** @brief Log the GBR / QNC / AQoSP configuration the DU received for a DRB. */
 static void log_drb_gbr_qnc(rnti_t rnti, const nr_lc_config_t *c)
 {
@@ -367,6 +398,7 @@ int handle_ue_context_drbs_setup(NR_UE_info_t *UE,
     if (gbr != NULL) {
       c.is_gbr = true;
       c.gbr = *gbr;
+      c.profile_per = qnc_profile_per(&drb->nr.drb_qos);
       log_drb_gbr_qnc(UE->rnti, &c);
     }
     nr_mac_add_lcid(&UE->UE_sched_ctrl, &c);

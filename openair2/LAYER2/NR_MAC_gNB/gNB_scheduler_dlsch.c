@@ -1061,6 +1061,9 @@ static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
     LOG_D(NR_MAC, "Initial HARQ transmission in %d.%d\n", frame, slot);
     // Flag HARQ process to start TCI timer at ACK
     harq->start_tci_timer = sched_ctrl->UE_mac_ce_ctrl.tci_state_ind.is_scheduled;
+    // QNC: new TB, forget the RLC bytes/PDUs per LCID of the previous TB of this HARQ process
+    memset(harq->lc_bytes, 0, sizeof(harq->lc_bytes));
+    memset(harq->lc_pdus, 0, sizeof(harq->lc_pdus));
     uint8_t *buf = allocate_transportBlock_buffer(&harq->transportBlock, TBS);
     /* first, write all CEs that might be there */
     int written = nr_write_ce_dlsch_pdu(mac,
@@ -1108,6 +1111,9 @@ static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
 
         T(T_GNB_MAC_LCID_DL, T_INT(rnti), T_INT(frame), T_INT(slot), T_INT(lcid), T_INT(lcid_bytes), T_INT(nr_rlc_tx_list_occupancy(rnti, lcid)));
         UE->mac_stats.dl.lc_bytes[lcid] += lcid_bytes;
+        // QNC: remember what this LCID put in the TB, accounted at the final HARQ outcome
+        harq->lc_bytes[lcid] = lcid_bytes;
+        harq->lc_pdus[lcid] = num;
       }
     } else if (get_softmodem_params()->phy_test || get_softmodem_params()->do_ra) {
       /* we will need the large header, phy-test typically allocates all

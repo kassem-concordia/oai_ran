@@ -4271,6 +4271,178 @@ bool nr_mac_qnc_notify(gNB_MAC_INST *nrmac, rnti_t rnti, int drb_id, bool fulfil
   return true;
 }
 
+/* -------------------------------------------------------------------------------------------------
+ * QNC: DU QoS monitor (DL, GFBR + PER for RLC UM). Logic ported from OCUDU du_drb_qos_monitor,
+ * TS 23.501 §5.7.2.4.1b:
+ * - every Averaging Window, find the first level met: QoS profile (level 0), then the Alternative QoS
+ *   Parameters Sets in list order (levels 1..n_alt); none met = level n_alt + 1 (index 0);
+ * - a level is met if delivered >= QNC_MON_MIN_RATIO * min(GFBR, offered) ("provided there is data")
+ *   and, for RLC UM with >= QNC_MON_MIN_PDUS PDUs in the window, PER <= the PER of the level;
+ *   an alternative without GFBR DL / PER keeps the one of the QoS profile;
+ * - delivered: AM = SDU bytes acknowledged by the UE (RLC); UM = bytes of TBs acknowledged by HARQ;
+ *   PER (UM, TS 38.314 §4.2.1.5.1) = PDUs of TBs lost (last HARQ attempt failed) / (acknowledged + lost);
+ * - worse than the level last notified: notify immediately;
+ * - better: notify once the improvement held for QNC_MON_HYST_MS (whole windows), with the worst
+ *   level seen during that time.
+ * ------------------------------------------------------------------------------------------------- */
+#define QNC_MON_TICK_MS 100 // monitor period
+#define QNC_MON_WINDOW_MS 2000 // Averaging Window of the standardized GBR 5QIs (TS 23.501 Table 5.7.4-1)
+#define QNC_MON_MIN_RATIO 0.98 // delivered >= 98% of min(GFBR, offered)
+#define QNC_MON_HYST_MS 4000 // improvement hysteresis (TS 23.501 §5.7.2.4.1b NOTE 2)
+#define QNC_MON_MIN_PDUS 50 // UM: minimum PDUs (acknowledged + lost) in a window to evaluate the PER
+
+static void qnc_monitor_snapshot(nr_qnc_monitor_t *m, const nr_rlc_statistics_t *st, const NR_mac_stats_t *ms, int lcid)
+{
+  m->ticks = 0;
+  m->start_rxsdu_bytes = st->rxsdu_bytes;
+  m->start_txpdu_dd_bytes = st->txpdu_dd_bytes;
+  m->start_txsdu_bytes = st->txsdu_bytes;
+  m->start_txpdu_bytes = st->txpdu_bytes;
+  m->start_harq_acked_bytes = ms->dl_harq_acked_bytes[lcid];
+  m->start_harq_acked_pdus = ms->dl_harq_acked_pdus[lcid];
+  m->start_harq_lost_pdus = ms->dl_harq_lost_pdus[lcid];
+}
+
+/** @brief QNC: PER as a number (scalar x 10^-exponent) */
+static double qnc_per_to_double(const qos_per_t *per)
+{
+  double v = per->scalar;
+  for (int i = 0; i < per->exponent; i++)
+    v /= 10.0;
+  return v;
+}
+
+static void qnc_monitor_lc(gNB_MAC_INST *nrmac, const NR_UE_info_t *UE, nr_lc_config_t *lc)
+{
+  nr_rlc_statistics_t st = {0};
+  if (!nr_rlc_get_statistics(UE->rnti, 0, lc->drb_id, &st))
+    return; // RLC entity not found (DRB ID out of the RLC stats range 1..5, or being released)
+  nr_qnc_monitor_t *m = &lc->qnc_mon;
+  const NR_mac_stats_t *ms = &UE->mac_stats;
+  if (!m->started) {
+    *m = (nr_qnc_monitor_t){.started = true}; // level 0: the QoS profile is assumed fulfilled at setup
+    qnc_monitor_snapshot(m, &st, ms, lc->lcid);
+    return;
+  }
+  if (++m->ticks < QNC_MON_WINDOW_MS / QNC_MON_TICK_MS)
+    return;
+
+  /* end of the Averaging Window: rates over the window (32-bit counters: unsigned deltas survive a wrap) */
+  const double secs = m->ticks * QNC_MON_TICK_MS / 1000.0;
+  const bool um = st.mode != NR_RLC_AM;
+  uint64_t offered = st.rxsdu_bytes - m->start_rxsdu_bytes;
+  uint64_t delivered;
+  bool per_valid = false;
+  double per = 0;
+  uint32_t nof_pdus = 0;
+  if (!um) {
+    offered += (uint32_t)(st.txpdu_dd_bytes - m->start_txpdu_dd_bytes); // SDUs rejected, buffer full
+    delivered = st.txsdu_bytes - m->start_txsdu_bytes; // SDU bytes acknowledged by the UE (RLC)
+  } else {
+    // UM: bytes of TBs acknowledged by HARQ (TBs lost after the last HARQ attempt are not delivered)
+    delivered = ms->dl_harq_acked_bytes[lc->lcid] - m->start_harq_acked_bytes;
+    const uint32_t acked = ms->dl_harq_acked_pdus[lc->lcid] - m->start_harq_acked_pdus;
+    const uint32_t lost = ms->dl_harq_lost_pdus[lc->lcid] - m->start_harq_lost_pdus;
+    nof_pdus = acked + lost;
+    if (nof_pdus >= QNC_MON_MIN_PDUS) {
+      per_valid = true;
+      per = (double)lost / nof_pdus;
+    }
+  }
+  qnc_monitor_snapshot(m, &st, ms, lc->lcid);
+  const double offered_bps = offered * 8.0 / secs;
+  const double delivered_bps = delivered * 8.0 / secs;
+
+  /* first level met: QoS profile, then alternatives in list order */
+  const gbr_qos_flow_information_t *g = &lc->gbr;
+  const int n_levels = 1 + g->n_alt;
+  int level = n_levels; // none met
+  for (int l = 0; l < n_levels; l++) {
+    double gfbr = g->dl.guaranteedFlowBitRate;
+    double level_per = lc->profile_per; // 0 = unknown: not checked
+    if (l > 0) {
+      const alt_qos_param_set_t *alt = &g->alt[l - 1];
+      if (alt->has_gfbr_dl)
+        gfbr = alt->gfbr_dl;
+      if (alt->has_per)
+        level_per = qnc_per_to_double(&alt->per);
+    }
+    const double required = gfbr < offered_bps ? gfbr : offered_bps;
+    const bool gfbr_ok = delivered_bps >= QNC_MON_MIN_RATIO * required;
+    const bool per_ok = !per_valid || level_per <= 0 || per <= level_per;
+    if (gfbr_ok && per_ok) {
+      level = l;
+      break;
+    }
+  }
+  if (offered_bps > 0 || level != m->current_level) {
+    char per_str[48] = "";
+    if (um && per_valid)
+      snprintf(per_str, sizeof(per_str), ", PER %.1e (%u PDUs)", per, nof_pdus);
+    else if (um)
+      snprintf(per_str, sizeof(per_str), ", PER - (%u PDUs)", nof_pdus);
+    LOG_I(NR_MAC,
+          "[QNC] UE %04x DRB %d (%s): offered %.2f delivered %.2f Mbit/s (GFBR %.2f)%s -> %s%d (notified: level %d)\n",
+          UE->rnti,
+          lc->drb_id,
+          um ? "UM" : "AM",
+          offered_bps / 1e6,
+          delivered_bps / 1e6,
+          g->dl.guaranteedFlowBitRate / 1e6,
+          per_str,
+          level == 0 ? "QoS profile, level " : (level < n_levels ? "alternative, level " : "none met, level "),
+          level,
+          m->current_level);
+  }
+
+  if (level > m->current_level) {
+    // worse: notify immediately
+    m->improved_windows = 0;
+    m->current_level = level;
+  } else if (level < m->current_level) {
+    // better: must hold for the hysteresis time; apply the worst level seen meanwhile
+    m->improved_level = m->improved_windows == 0 ? level : max(m->improved_level, level);
+    const int hyst_windows = max(1, (QNC_MON_HYST_MS + QNC_MON_WINDOW_MS - 1) / QNC_MON_WINDOW_MS);
+    if (++m->improved_windows < hyst_windows)
+      return;
+    m->improved_windows = 0;
+    m->current_level = m->improved_level;
+  } else {
+    m->improved_windows = 0; // no change; an improvement in progress is interrupted
+    return;
+  }
+
+  /* notify the new level: 0 = fulfilled; otherwise the alternative's position, or 0 if none is met */
+  const bool fulfilled = m->current_level == 0;
+  int idx = -1;
+  if (!fulfilled && g->n_alt > 0)
+    idx = m->current_level <= g->n_alt ? m->current_level : 0;
+  nr_mac_qnc_notify(nrmac, UE->rnti, lc->drb_id, fulfilled, idx);
+}
+
+/** @brief QNC: run the DU QoS monitor of every GBR DRB with Notification Control, every QNC_MON_TICK_MS.
+ * Called from the scheduler on every slot, with nrmac->sched_lock held. */
+void nr_mac_qnc_monitor_tick(gNB_MAC_INST *nrmac, frame_t frame, slot_t slot)
+{
+  // count frames ourselves: the frame number wraps at 1024, which is not a multiple of 10
+  static int last_frame = -1;
+  static int nof_frames = 0;
+  if (slot != 0 || frame == last_frame)
+    return;
+  last_frame = frame;
+  if (++nof_frames % (QNC_MON_TICK_MS / 10) != 0)
+    return;
+
+  UE_iterator (nrmac->UE_info.connected_ue_list, UE) {
+    seq_arr_t *lcs = &UE->UE_sched_ctrl.lc_config;
+    for (int i = 0; i < seq_arr_size(lcs); i++) {
+      nr_lc_config_t *lc = seq_arr_at(lcs, i);
+      if (lc->drb_id > 0 && lc->is_gbr && lc->gbr.notification_control)
+        qnc_monitor_lc(nrmac, UE, lc);
+    }
+  }
+}
+
 bool nr_mac_check_ul_failure(gNB_MAC_INST *nrmac, int rnti, NR_UE_sched_ctrl_t *sched_ctrl)
 {
   if (!sched_ctrl->ul_failure)
